@@ -1,0 +1,92 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'Meinrad';
+  src: url('/fonts/meinrad-2021-05-09.ttf') format('truetype');
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-serif: 'Cormorant Garamond', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-meinrad: 'Meinrad', serif;
+}
+
+:root {
+  --paper-canvas: #FBF9F5;
+  --paper-surface: #F3EFE7;
+  --paper-folio: #FFFFFF;
+  --ink-primary: #1C1917;
+  --ink-secondary: #57534E;
+  --ink-muted: #78716C;
+  --hairline: #E2DBD0;
+  --rubric: #9B2226;
+  --rubric-hover: #7D1B1E;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--paper-canvas);
+  color: var(--ink-primary);
+}
+
+.font-meinrad {
+  font-family: 'Meinrad', serif;
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  letter-spacing: 0;
+  word-spacing: 0;
+  line-height: 1.05;
+}
+
+/* Crisp tabular figures for metrics, MIDI pitch numbers, and Unicode hex */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom subtle scrollbars for glyph palettes and score lines */
+.chant-scroll::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+.chant-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.chant-scroll::-webkit-scrollbar-thumb {
+  background: #D6CEBE;
+  border-radius: 3px;
+}
+.chant-scroll::-webkit-scrollbar-thumb:hover {
+  background: #B8AE9B;
+}
+
+/* Publication-grade print stylesheet */
+@media print {
+  @page {
+    size: auto;
+    margin: 18mm 16mm;
+  }
+
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-folio {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+}

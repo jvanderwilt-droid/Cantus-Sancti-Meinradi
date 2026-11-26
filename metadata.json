@@ -1,0 +1,8 @@
+{
+  "name": "Cantus Sancti Meinradi",
+  "description": "Gregorian chant engraving and typesetting studio for the Saint Meinrad font with MIDI input, Solesmes neumes, lyric underlay, archive management, and publication export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
