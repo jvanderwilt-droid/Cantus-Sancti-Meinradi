@@ -387,11 +387,105 @@ test('every neume type across ALL 12 staff positions (0..11), intervals, and mar
   });
   assert.equal(cliv5, 'i\uEC95\uEC96\uEC97f');
 
-  // 6. Verify normalizeMultiPitchNeume respects actual pitch contour instead of inverting melody
-  assert.deepEqual(normalizeMultiPitchNeume('podatus', [6, 4]), { kind: 'clivis', pitches: [6, 4] });
-  assert.deepEqual(normalizeMultiPitchNeume('clivis', [4, 6]), { kind: 'podatus', pitches: [4, 6] });
-  assert.deepEqual(normalizeMultiPitchNeume('scandicus', [4, 6, 5]), { kind: 'torculus', pitches: [4, 6, 5] });
-  assert.deepEqual(normalizeMultiPitchNeume('torculus', [6, 4, 5]), { kind: 'porrectus', pitches: [6, 4, 5] });
-  assert.deepEqual(normalizeMultiPitchNeume('quilisma', [5, 7]), { kind: 'quilisma', pitches: [5, 7] });
+  // 6. Verify wide Epiphonus and Cephalicus emit vertical right-edge connecting bars (U+EC9x) for 3rds, 4ths, 5ths+
+  const epiph3 = encodeTokenToMeinrad({
+    id: 'ep3',
+    kind: 'epiphonus',
+    pitches: [4, 6],
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(epiph3, '\uEB54\uEB46\uEC95');
+
+  const epiph5 = encodeTokenToMeinrad({
+    id: 'ep5',
+    kind: 'epiphonus',
+    pitches: [2, 6],
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(epiph5, '\uEB52\uEB46\uEC93\uEC94\uEC95');
+
+  const ceph3 = encodeTokenToMeinrad({
+    id: 'cp3',
+    kind: 'cephalicus',
+    pitches: [6, 4],
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(ceph3, '\uEB66\uEB74v\uEC95');
+
+  const ceph5 = encodeTokenToMeinrad({
+    id: 'cp5',
+    kind: 'cephalicus',
+    pitches: [7, 3],
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(ceph5, '\uEB67\uEB73v\uEC94\uEC95\uEC96');
+
+  // 7. Verify Porrectus starting more than 1 step above two adjacent final pitches (drop=2,3,4; rise=1)
+  const porrDrop3 = encodeTokenToMeinrad({
+    id: 'pr3',
+    kind: 'porrectus',
+    pitches: [6, 4, 5], // A3 -> F3 -> G3 (3rd drop, 2nd rise)
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(porrDrop3, '\uEC76\uEAF6T');
+
+  const porrDrop4 = encodeTokenToMeinrad({
+    id: 'pr4',
+    kind: 'porrectus',
+    pitches: [7, 4, 5], // B3 -> F3 -> G3 (4th drop, 2nd rise)
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(porrDrop4, '\uEC77\uEB17T');
+
+  const porrDrop5 = encodeTokenToMeinrad({
+    id: 'pr5',
+    kind: 'porrectus',
+    pitches: [8, 4, 5], // C4 -> F3 -> G3 (5th drop, 2nd rise — composite over-type)
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(porrDrop5, 'i\uEC95\uEC96\uEC97FT');
+
+  // 8. Verify normalizeMultiPitchNeume honors selected multi-pitch neumes for both simultaneous chords & sequential entry
+  assert.deepEqual(normalizeMultiPitchNeume('podatus', [6, 2], { isChord: true }), {
+    kind: 'podatus',
+    pitches: [2, 6],
+  });
+  assert.deepEqual(normalizeMultiPitchNeume('epiphonus', [7, 3], { isChord: true }), {
+    kind: 'epiphonus',
+    pitches: [3, 7],
+  });
+  assert.deepEqual(normalizeMultiPitchNeume('cephalicus', [3, 7], { isChord: true }), {
+    kind: 'cephalicus',
+    pitches: [7, 3],
+  });
+  assert.deepEqual(normalizeMultiPitchNeume('clivis', [2, 6]), {
+    kind: 'clivis',
+    pitches: [6, 2],
+  });
+  assert.deepEqual(normalizeMultiPitchNeume('porrectus', [4, 5, 7], { isChord: true }), {
+    kind: 'porrectus',
+    pitches: [7, 4, 5],
+  });
+  assert.deepEqual(normalizeMultiPitchNeume('porrectus', [7, 4, 5]), {
+    kind: 'porrectus',
+    pitches: [7, 4, 5],
+  });
+  assert.deepEqual(normalizeMultiPitchNeume('quilisma', [5, 8]), {
+    kind: 'quilisma',
+    pitches: [5, 8],
+  });
+
+  // 9. Verify adaptPitchesForNeumeKind preserves wide intervals when switching neume types
+  const { adaptPitchesForNeumeKind } = await import('./meinradEngine');
+  assert.deepEqual(adaptPitchesForNeumeKind([2, 6], 'epiphonus'), [2, 6]);
+  assert.deepEqual(adaptPitchesForNeumeKind([2, 6], 'cephalicus'), [6, 2]);
+  assert.deepEqual(adaptPitchesForNeumeKind([2, 6], 'porrectus'), [6, 2, 3]);
 });
 

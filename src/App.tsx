@@ -95,10 +95,13 @@ import {
   cloneSnippetTokensWithFreshIds,
   convertSnippetToChantPiece,
   createDriveItem,
+  createDriveTextItem,
   deleteDriveItem,
   downloadDriveItem,
+  downloadDriveTextItem,
   listDriveChantItems,
   updateDriveItem,
+  updateDriveTextItem,
 } from './utils/googleDrive';
 import {
   createBlankChant,
@@ -183,8 +186,11 @@ export default function App() {
     return toks[toks.length - 1]?.id ?? null;
   });
   const [activeNeume, setActiveNeume] = useState<NeumeKind>('punctum');
-  const [entryStyle, setEntryStyle] = useState<'multi' | 'auto' | 'smart-midi'>('auto');
+  const [entryStyle, setEntryStyle] = useState<'multi' | 'auto' | 'smart-midi'>('multi');
   const [pendingPitches, setPendingPitches] = useState<StaffPos[]>([]);
+  const pendingBufferRef = useRef<
+    Array<{ pos: StaffPos; timestampMs: number; accidental?: AccidentalType }>
+  >([]);
   const [showRhythmicGuides, setShowRhythmicGuides] = useState(true);
   const [autoSyncLyrics, setAutoSyncLyrics] = useState(false);
   const [autoSyncEmptyOnly, setAutoSyncEmptyOnly] = useState(false);
@@ -410,6 +416,11 @@ export default function App() {
     [commitPieceUpdate]
   );
 
+  const clearPendingBuffer = useCallback(() => {
+    pendingBufferRef.current = [];
+    setPendingPitches([]);
+  }, []);
+
   // Flush buffered Smart MIDI notes into a single classified Solesmes neume token
   const flushSmartMidiCluster = useCallback(() => {
     if (smartFlushTimerRef.current !== null) {
@@ -419,10 +430,10 @@ export default function App() {
     const batch = smartClusterRef.current;
     if (batch.length === 0) return;
     smartClusterRef.current = [];
-    setPendingPitches([]);
+    clearPendingBuffer();
 
     const line = activePieceRef.current.lines[cursorRef.current.lineIndex] ?? activePieceRef.current.lines[0];
-    const token = classifyMidiClusterToToken(batch, line.clef, midiTranspose);
+    const token = classifyMidiClusterToToken(batch, line.clef, midiTranspose, activeNeume);
     if (!token) return;
 
     const decorated: ChantToken = {
@@ -434,7 +445,7 @@ export default function App() {
     };
     insertTokenIntoActiveLine(decorated);
     setModifiers({ mora: false, episema: false, ictus: false, accidental: null });
-  }, [insertTokenIntoActiveLine, midiTranspose, modifiers]);
+  }, [activeNeume, clearPendingBuffer, insertTokenIntoActiveLine, midiTranspose, modifiers]);
 
   // Queue a timed MIDI pitch in Smart MIDI Flow mode (auto-detects breath pauses + neume shapes)
   const enqueueSmartMidiNote = useCallback(
@@ -522,14 +533,31 @@ export default function App() {
         return;
       }
 
-      // Multi-pitch buffer for exact interval neumes (Podatus, Clivis, Torculus, Porrectus, Climacus, Scandicus)
-      const nextBuffer = [...pendingPitches, pos];
+      // Multi-pitch buffer (synchronous ref) for simultaneous MIDI chords AND sequential pitch entry
+      // across ALL intervals (Podatus, Clivis, Epiphonus, Cephalicus, Quilisma, Torculus, Porrectus, Climacus, Scandicus).
+      const now = performance.now();
+      const nextBuffer = [
+        ...pendingBufferRef.current,
+        { pos, timestampMs: now, accidental: accToUse },
+      ];
       if (nextBuffer.length < needed) {
-        setPendingPitches(nextBuffer);
+        pendingBufferRef.current = nextBuffer;
+        setPendingPitches(nextBuffer.map((n) => n.pos));
         return;
       }
 
-      const normalized = normalizeMultiPitchNeume(activeNeume, nextBuffer);
+      const spanMs =
+        nextBuffer.length >= 2
+          ? nextBuffer[nextBuffer.length - 1].timestampMs - nextBuffer[0].timestampMs
+          : Infinity;
+      const isChord = nextBuffer.length >= 2 && spanMs <= DEFAULT_MIDI_CONFIG.chordWindowMs;
+      const rawPitches = nextBuffer.map((n) => n.pos);
+      const firstAcc = nextBuffer.find((n) => n.accidental)?.accidental ?? accToUse;
+
+      pendingBufferRef.current = [];
+      setPendingPitches([]);
+
+      const normalized = normalizeMultiPitchNeume(activeNeume, rawPitches, { isChord });
       const token: ChantToken = {
         id: createTokenId(),
         kind: normalized.kind,
@@ -538,10 +566,9 @@ export default function App() {
         mora: modifiers.mora || undefined,
         episema: modifiers.episema || undefined,
         ictus: modifiers.ictus || undefined,
-        accidental: accToUse,
+        accidental: firstAcc,
         trailingSpace: 1,
       };
-      setPendingPitches([]);
       insertTokenIntoActiveLine(token);
       setModifiers({ mora: false, episema: false, ictus: false, accidental: null });
     },
@@ -551,7 +578,6 @@ export default function App() {
       entryStyle,
       insertTokenIntoActiveLine,
       modifiers,
-      pendingPitches,
     ]
   );
 
@@ -653,34 +679,35 @@ export default function App() {
   // Cursor movement, Backspace, Forward Delete, and per-note / whole-neume pitch nudging
   const handleMoveCursor = useCallback(
     (direction: -1 | 1) => {
-      setPendingPitches([]);
+      clearPendingBuffer();
       const next = moveCursorHorizontal(activePieceRef.current.lines, cursorRef.current, direction);
       applyCursor(next);
     },
-    [applyCursor]
+    [applyCursor, clearPendingBuffer]
   );
 
   const handleJumpCursorEdge = useCallback(
     (edge: 'start' | 'end') => {
-      setPendingPitches([]);
+      clearPendingBuffer();
       const next = moveCursorToLineEdge(activePieceRef.current.lines, cursorRef.current, edge);
       applyCursor(next);
     },
-    [applyCursor]
+    [applyCursor, clearPendingBuffer]
   );
 
   const handlePlaceCursor = useCallback(
     (lineIdx: number, gapIndex: number) => {
-      setPendingPitches([]);
+      clearPendingBuffer();
       const next = placeCursorAtGap(activePieceRef.current.lines, lineIdx, gapIndex);
       applyCursor(next);
     },
-    [applyCursor]
+    [applyCursor, clearPendingBuffer]
   );
 
   const handleBackspace = useCallback(() => {
-    if (pendingPitches.length > 0) {
-      setPendingPitches((prev) => prev.slice(0, -1));
+    if (pendingBufferRef.current.length > 0) {
+      pendingBufferRef.current = pendingBufferRef.current.slice(0, -1);
+      setPendingPitches(pendingBufferRef.current.map((n) => n.pos));
       return;
     }
     const currentCursor = cursorRef.current;
@@ -691,11 +718,11 @@ export default function App() {
       const updated = backspaceAtCursor(curr.lines, currentCursor);
       return { ...curr, lines: updated.lines };
     });
-  }, [applyCursor, commitPieceUpdate, pendingPitches.length]);
+  }, [applyCursor, commitPieceUpdate]);
 
   const handleDeleteForward = useCallback(() => {
-    if (pendingPitches.length > 0) {
-      setPendingPitches([]);
+    if (pendingBufferRef.current.length > 0) {
+      clearPendingBuffer();
       return;
     }
     const currentCursor = cursorRef.current;
@@ -706,7 +733,7 @@ export default function App() {
       const updated = deleteAtCursor(curr.lines, currentCursor);
       return { ...curr, lines: updated.lines };
     });
-  }, [applyCursor, commitPieceUpdate, pendingPitches.length]);
+  }, [applyCursor, clearPendingBuffer, commitPieceUpdate]);
 
   const handleUpdateSelectedToken = useCallback(
     (patch: Partial<ChantToken>) => {
@@ -842,9 +869,9 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
-        if (pendingPitches.length > 0) {
+        if (pendingBufferRef.current.length > 0) {
           e.preventDefault();
-          setPendingPitches([]);
+          clearPendingBuffer();
         } else if (refPopupOpen) {
           e.preventDefault();
           setRefPopupOpen(false);
@@ -915,6 +942,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     applyCursor,
+    clearPendingBuffer,
     driveConfirm,
     driveSaveModal.open,
     exportOpen,
@@ -927,7 +955,6 @@ export default function App() {
     handleRedo,
     handleUndo,
     insertTokenIntoActiveLine,
-    pendingPitches.length,
     qwertyPitchMode,
     refPopupOpen,
     section,
@@ -1324,16 +1351,22 @@ export default function App() {
       setDriveSaveBusy(true);
       setDriveError(null);
       try {
-        const payload =
-          itemKind === 'snippet'
-            ? buildDriveSnippetPayload(title, activeLine, activePiece.mode, notes)
-            : buildDriveExcerptPayload({ ...activePiece, title }, notes);
-        const created = await createDriveItem(token, payload);
+        const created =
+          itemKind === 'text'
+            ? await createDriveTextItem(token, activePiece, title, notes)
+            : await createDriveItem(
+                token,
+                itemKind === 'snippet'
+                  ? buildDriveSnippetPayload(title, activeLine, activePiece.mode, notes)
+                  : buildDriveExcerptPayload({ ...activePiece, title }, notes)
+              );
         setDriveItems((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
         setDriveSaveModal((prev) => ({ ...prev, open: false }));
         showDriveNotice(
           itemKind === 'snippet'
             ? `Saved neume snippet "${created.title}" to Google Drive.`
+            : itemKind === 'text'
+            ? `Saved completed text "${created.title}" to Google Drive.`
             : `Saved chant excerpt "${created.title}" to Google Drive.`
         );
       } catch (err) {
@@ -1357,13 +1390,17 @@ export default function App() {
       title: string;
       notes: string;
     }) => {
+      const itemDescription =
+        itemKind === 'snippet'
+          ? `Line ${safeLineIdx + 1} neume snippet`
+          : itemKind === 'text'
+          ? 'completed liturgical text (.txt)'
+          : 'chant excerpt';
       setDriveConfirm({
         action: 'overwrite',
         title: 'Overwrite Google Drive File?',
         fileName: target.name,
-        detail: `This will replace the saved contents of "${target.title}" in Google Drive with your current ${
-          itemKind === 'snippet' ? `Line ${safeLineIdx + 1} neume snippet` : 'chant excerpt'
-        }.`,
+        detail: `This will replace the saved contents of "${target.title}" in Google Drive with your current ${itemDescription}.`,
         confirmLabel: 'Overwrite in Drive',
         onConfirm: async () => {
           const token = await getAccessToken();
@@ -1371,11 +1408,16 @@ export default function App() {
             setDriveSignedIn(false);
             throw new DriveAuthError();
           }
-          const payload =
-            itemKind === 'snippet'
-              ? buildDriveSnippetPayload(title, activeLine, activePiece.mode, notes)
-              : buildDriveExcerptPayload({ ...activePiece, title }, notes);
-          const updated = await updateDriveItem(token, target.id, payload);
+          const updated =
+            itemKind === 'text'
+              ? await updateDriveTextItem(token, target.id, activePiece, title, notes)
+              : await updateDriveItem(
+                  token,
+                  target.id,
+                  itemKind === 'snippet'
+                    ? buildDriveSnippetPayload(title, activeLine, activePiece.mode, notes)
+                    : buildDriveExcerptPayload({ ...activePiece, title }, notes)
+                );
           setDriveItems((prev) => [updated, ...prev.filter((item) => item.id !== updated.id)]);
           setDriveSaveModal((prev) => ({ ...prev, open: false }));
           showDriveNotice(`Updated "${updated.title}" in Google Drive.`);
@@ -1522,6 +1564,60 @@ export default function App() {
     [commitPieceUpdate, handleDriveError, safeLineIdx, selectedTokenId, showDriveNotice]
   );
 
+  const handleDriveCopyText = useCallback(
+    async (item: DriveChantSummary) => {
+      const token = await getAccessToken();
+      if (!token) {
+        setDriveSignedIn(false);
+        setDriveError('Please sign in with Google to read saved texts.');
+        return;
+      }
+      setDriveBusyId(item.id);
+      setDriveError(null);
+      try {
+        const textContent = await downloadDriveTextItem(token, item.id);
+        await navigator.clipboard.writeText(textContent);
+        showDriveNotice(`Copied completed text "${item.title}" to clipboard.`);
+      } catch (err) {
+        handleDriveError(err);
+      } finally {
+        setDriveBusyId(null);
+      }
+    },
+    [handleDriveError, showDriveNotice]
+  );
+
+  const handleDriveDownloadText = useCallback(
+    async (item: DriveChantSummary) => {
+      const token = await getAccessToken();
+      if (!token) {
+        setDriveSignedIn(false);
+        setDriveError('Please sign in with Google to download saved texts.');
+        return;
+      }
+      setDriveBusyId(item.id);
+      setDriveError(null);
+      try {
+        const textContent = await downloadDriveTextItem(token, item.id);
+        const blob = new Blob([textContent], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = item.name.toLowerCase().endsWith('.txt') ? item.name : `${item.name}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showDriveNotice(`Downloaded "${item.title}" from Google Drive.`);
+      } catch (err) {
+        handleDriveError(err);
+      } finally {
+        setDriveBusyId(null);
+      }
+    },
+    [handleDriveError, showDriveNotice]
+  );
+
   const usbMidiLabel =
     usbMidiStatus === 'connected'
       ? `USB MIDI: ${usbMidiDevices[0]?.name.slice(0, 16) || 'Ready'}`
@@ -1631,7 +1727,7 @@ export default function App() {
                     setDriveSaveModal({ open: true, kind: 'excerpt' });
                   }}
                   className="inline-flex items-center gap-1.5 rounded-md border border-[#D6CEBE] bg-white px-3 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#9B2226] hover:text-[#9B2226] whitespace-nowrap"
-                  title="Save full chant excerpt or neume snippet to Google Drive"
+                  title="Save full chant excerpt, neume snippet, or completed text (.txt) to Google Drive"
                 >
                   <CloudUpload className="h-3.5 w-3.5 text-[#9B2226]" />
                   <span>Save to Drive</span>
@@ -2118,7 +2214,7 @@ export default function App() {
               fontState={fontState}
               zoomScale={zoomScale}
               onSelectLine={(idx) => {
-                setPendingPitches([]);
+                clearPendingBuffer();
                 const targetLine = activePiece.lines[idx];
                 const toks = targetLine?.tokens ?? [];
                 if (autoSyncLyrics) {
@@ -2135,7 +2231,7 @@ export default function App() {
                 });
               }}
               onSelectToken={(lineIdx, tokId) => {
-                setPendingPitches([]);
+                clearPendingBuffer();
                 applyCursor(selectTokenAt(activePiece.lines, lineIdx, tokId));
               }}
               onPlaceCursor={handlePlaceCursor}
@@ -2195,7 +2291,7 @@ export default function App() {
               totalTokensInLine={activeLine.tokens.length}
               onSelectNeume={(kind) => {
                 setActiveNeume(kind);
-                setPendingPitches([]);
+                clearPendingBuffer();
               }}
               onChangeEntryStyle={(style) => {
                 if (smartFlushTimerRef.current !== null) {
@@ -2205,7 +2301,7 @@ export default function App() {
                 smartClusterRef.current = [];
                 lastMidiTimeRef.current = null;
                 setEntryStyle(style);
-                setPendingPitches([]);
+                clearPendingBuffer();
               }}
               onToggleModifier={(key, val) => {
                 setModifiers((prev) => {
@@ -2222,7 +2318,7 @@ export default function App() {
                   smartFlushTimerRef.current = null;
                 }
                 smartClusterRef.current = [];
-                setPendingPitches([]);
+                clearPendingBuffer();
               }}
               onInsertDivision={(division: DivisionType) => {
                 insertTokenIntoActiveLine({
@@ -2289,6 +2385,8 @@ export default function App() {
             }}
             onDriveRetrieveExcerpt={(item) => void handleDriveRetrieveExcerpt(item)}
             onDriveInsertSnippet={(item) => void handleDriveInsertSnippet(item)}
+            onDriveCopyText={(item) => void handleDriveCopyText(item)}
+            onDriveDownloadText={(item) => void handleDriveDownloadText(item)}
             onDriveRequestOverwrite={handleDriveRequestOverwriteFromArchive}
             onDriveRequestDelete={handleDriveRequestDelete}
           />
@@ -2345,6 +2443,10 @@ export default function App() {
         piece={activePiece}
         allPieces={pieces}
         onClose={() => setExportOpen(false)}
+        onSaveToDrive={(kind) => {
+          setDriveError(null);
+          setDriveSaveModal({ open: true, kind });
+        }}
       />
 
       <DriveSaveModal

@@ -7,7 +7,13 @@ import type {
   NeumeKind,
   StaffPos,
 } from '../types/chant';
-import { createTokenId, getStaffPitchLabel, midiToStaffPos, staffPosToMidi } from './meinradEngine';
+import {
+  createTokenId,
+  getStaffPitchLabel,
+  midiToStaffPos,
+  normalizeMultiPitchNeume,
+  staffPosToMidi,
+} from './meinradEngine';
 
 export interface TimedMidiNote {
   midi: number;
@@ -17,6 +23,8 @@ export interface TimedMidiNote {
 export interface MidiSequenceConfig {
   /** Max gap between notes (ms) to group into a single compound Solesmes neume */
   neumeWindowMs: number;
+  /** Max spread (ms) between first and last note to classify as a simultaneous chord */
+  chordWindowMs: number;
   /** Silence gap (ms) before a new note that triggers an automatic breathing mark (virgula) */
   breathPauseMs: number;
   /** Longer silence gap (ms) that triggers a quarter bar (divisio minima) */
@@ -25,24 +33,52 @@ export interface MidiSequenceConfig {
 
 export const DEFAULT_MIDI_CONFIG: MidiSequenceConfig = {
   neumeWindowMs: 360,
+  chordWindowMs: 120,
   breathPauseMs: 1150,
   phrasePauseMs: 2200,
 };
 
 /**
- * Classifies a timed cluster of 1 to 4 MIDI pitches into the exact Solesmes neume
- * shape and Saint Meinrad token structure based on melodic contour and intervals.
+ * Classifies a timed cluster of 1 to 4 MIDI pitches (either sequential legato notes
+ * or simultaneous chord keypresses) into the exact Solesmes neume shape and Saint Meinrad token.
  */
 export function classifyMidiClusterToToken(
   notes: TimedMidiNote[],
   clef: ClefType,
-  transposeSemitones = 0
+  transposeSemitones = 0,
+  preferredKind?: NeumeKind
 ): ChantToken | null {
   if (notes.length === 0) return null;
 
   const mapped = notes.map((n) => midiToStaffPos(n.midi, clef, transposeSemitones));
   const pitches: StaffPos[] = mapped.map((m) => m.pos);
   const firstAccidental: AccidentalType | undefined = mapped[0].accidental;
+
+  const spanMs =
+    notes.length >= 2 ? notes[notes.length - 1].timestampMs - notes[0].timestampMs : Infinity;
+  const isChord = notes.length >= 2 && spanMs <= DEFAULT_MIDI_CONFIG.chordWindowMs;
+
+  if (isChord && pitches.length >= 2) {
+    const chordKind: NeumeKind =
+      preferredKind &&
+      (pitches.length === 2
+        ? ['podatus', 'clivis', 'epiphonus', 'cephalicus', 'quilisma'].includes(preferredKind)
+        : ['porrectus', 'torculus', 'scandicus', 'climacus'].includes(preferredKind))
+        ? preferredKind
+        : pitches.length === 2
+        ? 'podatus'
+        : 'porrectus';
+
+    const resolved = normalizeMultiPitchNeume(chordKind, pitches.slice(0, 3), { isChord: true });
+    return {
+      id: createTokenId(),
+      kind: resolved.kind,
+      pitches: resolved.pitches,
+      syllable: '',
+      accidental: firstAccidental,
+      trailingSpace: 1,
+    };
+  }
 
   let kind: NeumeKind = 'punctum';
 
@@ -51,9 +87,10 @@ export function classifyMidiClusterToToken(
   } else if (pitches.length === 2) {
     const [p0, p1] = pitches;
     if (p1 > p0) {
-      kind = 'podatus';
+      kind =
+        preferredKind === 'epiphonus' || preferredKind === 'quilisma' ? preferredKind : 'podatus';
     } else if (p1 < p0) {
-      kind = 'clivis';
+      kind = preferredKind === 'cephalicus' ? 'cephalicus' : 'clivis';
     } else {
       kind = 'bistropha';
     }

@@ -12,7 +12,11 @@ import {
   encodeTokenToMeinrad,
   getFirstPitchOfLine,
 } from '../utils/meinradEngine';
-import { DRIVE_FOLDER_NAME, sanitizeDriveFileName } from '../utils/googleDrive';
+import {
+  DRIVE_FOLDER_NAME,
+  buildDriveCompletedTextContent,
+  sanitizeDriveFileName,
+} from '../utils/googleDrive';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface DriveSaveModalProps {
@@ -42,6 +46,21 @@ interface DriveSaveModalProps {
   }) => void;
 }
 
+function defaultTitleForKind(
+  kind: DriveItemKind,
+  pieceTitle: string,
+  activeLineIndex: number
+): string {
+  const base = pieceTitle.trim() || 'Untitled Chant';
+  if (kind === 'snippet') {
+    return `${pieceTitle.trim() || 'Chant'} — Line ${activeLineIndex + 1} Snippet`;
+  }
+  if (kind === 'text') {
+    return `${base} — Text`;
+  }
+  return base;
+}
+
 export function DriveSaveModal({
   isOpen,
   initialKind,
@@ -67,11 +86,7 @@ export function DriveSaveModal({
   useEffect(() => {
     if (!isOpen) return;
     setItemKind(initialKind);
-    setTitle(
-      initialKind === 'snippet'
-        ? `${piece.title || 'Chant'} — Line ${activeLineIndex + 1} Snippet`
-        : piece.title || 'Untitled Chant'
-    );
+    setTitle(defaultTitleForKind(initialKind, piece.title, activeLineIndex));
     setNotes(piece.sourceRef || '');
     setOverwriteFileId('');
   }, [isOpen, initialKind, piece.title, piece.sourceRef, activeLineIndex]);
@@ -82,27 +97,32 @@ export function DriveSaveModal({
   const selectedOverwrite = matchingDriveFiles.find((f) => f.id === overwriteFileId) ?? null;
 
   const previewMeinrad =
-    itemKind === 'excerpt'
-      ? encodeLineToMeinrad(
+    itemKind === 'snippet'
+      ? CLEF_CHARS[activeLine.clef] +
+        'vv' +
+        activeLine.tokens.map((t) => encodeTokenToMeinrad(t)).join('')
+      : encodeLineToMeinrad(
           piece.lines[0],
           piece.lines.length > 1 ? getFirstPitchOfLine(piece.lines[1]) : undefined
-        )
-      : CLEF_CHARS[activeLine.clef] +
-        'vv' +
-        activeLine.tokens.map((t) => encodeTokenToMeinrad(t)).join('');
+        );
+
+  const previewTextDocument =
+    itemKind === 'text' ? buildDriveCompletedTextContent(piece, title, notes) : '';
 
   const handleKindChange = (nextKind: DriveItemKind) => {
     setItemKind(nextKind);
     setOverwriteFileId('');
-    setTitle(
-      nextKind === 'snippet'
-        ? `${piece.title || 'Chant'} — Line ${activeLineIndex + 1} Snippet`
-        : piece.title || 'Untitled Chant'
-    );
+    setTitle(defaultTitleForKind(nextKind, piece.title, activeLineIndex));
   };
 
   const handleSubmit = async () => {
-    const cleanTitle = title.trim() || (itemKind === 'snippet' ? 'Neume Snippet' : 'Untitled Chant');
+    const cleanTitle =
+      title.trim() ||
+      (itemKind === 'snippet'
+        ? 'Neume Snippet'
+        : itemKind === 'text'
+        ? 'Untitled Chant Text'
+        : 'Untitled Chant');
     if (selectedOverwrite) {
       onRequestOverwrite({
         target: selectedOverwrite,
@@ -124,7 +144,7 @@ export function DriveSaveModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-lg border border-[#E2DBD0] bg-[#FBF9F5] shadow-xl"
+        className="w-full max-w-2xl overflow-hidden rounded-lg border border-[#E2DBD0] bg-[#FBF9F5] shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between border-b border-[#E2DBD0] bg-white px-6 py-4">
@@ -154,12 +174,13 @@ export function DriveSaveModal({
           {!isSignedIn ? (
             <div className="rounded-lg border border-[#E2DBD0] bg-white p-6 text-center">
               <p className="font-serif text-xl font-medium text-[#1C1917]">
-                Connect Google Drive to store excerpts & neume snippets
+                Connect Google Drive to store excerpts, snippets &amp; completed texts
               </p>
               <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-[#57534E]">
-                Sign in with your Google account to save full chant scores and reusable melodic
-                neume snippets into your dedicated <strong className="font-medium text-[#1C1917]">{DRIVE_FOLDER_NAME}</strong>{' '}
-                folder and retrieve them on any device.
+                Sign in with your Google account to save full chant scores, reusable melodic
+                neume snippets, and completed liturgical text documents (.txt) into your dedicated{' '}
+                <strong className="font-medium text-[#1C1917]">{DRIVE_FOLDER_NAME}</strong> folder
+                and retrieve them on any device.
               </p>
               <div className="mt-5 flex justify-center">
                 <GoogleSignInButton
@@ -181,11 +202,11 @@ export function DriveSaveModal({
                 </span>
               </div>
 
-              {/* Save Scope Switcher: Full Chant Excerpt vs Active Line Neume Snippet */}
+              {/* Save Scope Switcher: Full Chant Excerpt vs Active Line Neume Snippet vs Completed Text */}
               <div
                 role="group"
                 aria-label="Choose what to save to Google Drive"
-                className="grid grid-cols-2 gap-2 rounded-md border border-[#E2DBD0] bg-[#F3EFE7] p-1"
+                className="grid gap-2 rounded-md border border-[#E2DBD0] bg-[#F3EFE7] p-1 sm:grid-cols-3"
               >
                 <button
                   type="button"
@@ -198,8 +219,8 @@ export function DriveSaveModal({
                 >
                   <div className="text-xs font-semibold">Full Chant Excerpt</div>
                   <div className="text-[11px] text-[#78716C]">
-                    All {piece.lines.length} {piece.lines.length === 1 ? 'line' : 'lines'}, clefs &
-                    lyrics
+                    All {piece.lines.length} {piece.lines.length === 1 ? 'line' : 'lines'}, clefs &amp;
+                    lyrics (.cantus.json)
                   </div>
                 </button>
                 <button
@@ -216,19 +237,45 @@ export function DriveSaveModal({
                     {activeLine.tokens.length} neumes ({activeLine.clef} clef) for reuse
                   </div>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleKindChange('text')}
+                  className={`rounded px-3 py-2 text-left transition-colors ${
+                    itemKind === 'text'
+                      ? 'bg-white text-[#1C1917] shadow-xs'
+                      : 'text-[#57534E] hover:text-[#1C1917]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">Completed Text (.txt)</div>
+                  <div className="text-[11px] text-[#78716C]">
+                    Lyrics, Meinrad lines &amp; psalm verses
+                  </div>
+                </button>
               </div>
 
-              {/* Live Meinrad Preview */}
-              <div className="chant-scroll overflow-x-auto rounded-md border border-[#E2DBD0] bg-white px-4 py-3">
-                <div className="font-meinrad whitespace-nowrap text-[52px] text-[#1C1917]">
-                  {previewMeinrad}
+              {/* Live Preview */}
+              {itemKind === 'text' ? (
+                <div className="max-h-40 overflow-y-auto rounded-md border border-[#E2DBD0] bg-white px-4 py-3">
+                  <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#1C1917]">
+                    {previewTextDocument}
+                  </pre>
                 </div>
-              </div>
+              ) : (
+                <div className="chant-scroll overflow-x-auto rounded-md border border-[#E2DBD0] bg-white px-4 py-3">
+                  <div className="font-meinrad whitespace-nowrap text-[52px] text-[#1C1917]">
+                    {previewMeinrad}
+                  </div>
+                </div>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label htmlFor="drive-item-title" className="block text-xs font-medium text-[#57534E]">
-                    {itemKind === 'snippet' ? 'Snippet Name' : 'Excerpt Title'}
+                    {itemKind === 'snippet'
+                      ? 'Snippet Name'
+                      : itemKind === 'text'
+                      ? 'Text Document Name'
+                      : 'Excerpt Title'}
                   </label>
                   <input
                     id="drive-item-title"

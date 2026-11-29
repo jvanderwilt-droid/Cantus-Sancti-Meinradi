@@ -17,6 +17,7 @@ const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   provider.addScope(scope);
 }
+provider.setCustomParameters({ prompt: 'select_account' });
 
 let isSigningIn = false;
 // Store the OAuth access token strictly in memory — never in localStorage or sessionStorage.

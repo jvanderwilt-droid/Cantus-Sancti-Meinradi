@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDriveCompletedTextContent,
   buildDriveExcerptPayload,
   buildDriveSnippetPayload,
   buildMultipartUploadBody,
   cloneSnippetTokensWithFreshIds,
   convertSnippetToChantPiece,
   extractAppProperties,
+  extractTextAppProperties,
   parseDrivePayload,
   sanitizeDriveFileName,
 } from './googleDrive';
@@ -30,17 +32,27 @@ const SAMPLE_PIECE: ChantPiece = {
   liturgicalType: 'Antiphon',
   mode: 'VIII',
   sourceRef: 'Graduale Romanum',
-  rubricNote: '',
+  rubricNote: 'Paschal Time',
   dropCap: true,
   lines: [SAMPLE_LINE],
+  psalmTone: {
+    tonePresetId: 'tone-8g',
+    psalmTitle: 'Psalm 116',
+    toneLine: SAMPLE_LINE,
+    psalmText: 'Laudáte Dóminum omnes gentes: * laudáte eum omnes pópuli.',
+    repeatAntiphonRubric: true,
+  },
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 
-test('sanitizes filenames cleanly for both full excerpts and neume snippets', () => {
+test('sanitizes filenames cleanly for excerpts, neume snippets, and completed texts', () => {
   assert.equal(sanitizeDriveFileName('Ad te: levavi / Advent*', 'excerpt'), 'Ad te levavi Advent.cantus.json');
   assert.equal(sanitizeDriveFileName('Mode VIII Cadence', 'snippet'), 'Mode VIII Cadence.snippet.json');
   assert.equal(sanitizeDriveFileName('   ', 'snippet'), 'Untitled Snippet.snippet.json');
+  assert.equal(sanitizeDriveFileName('Vespers Psalm 116: Text', 'text'), 'Vespers Psalm 116 Text.txt');
+  assert.equal(sanitizeDriveFileName('Already.txt', 'text'), 'Already.txt');
+  assert.equal(sanitizeDriveFileName('   ', 'text'), 'Untitled Chant Text.txt');
 });
 
 test('builds and round-trips Google Drive excerpt and snippet payloads with Meinrad appProperties', () => {
@@ -76,7 +88,28 @@ test('builds and round-trips Google Drive excerpt and snippet payloads with Mein
   assert.equal(asPiece.lines[0].tokens.length, 3);
 });
 
-test('constructs valid multipart/related Drive upload payloads', () => {
+test('builds completed text documents with lyrics, Meinrad underlay, psalm tone verses, and appProperties', () => {
+  const txt = buildDriveCompletedTextContent(SAMPLE_PIECE, 'Alleluia Text', 'Easter Vigil');
+  assert.ok(txt.startsWith('Alleluia Text\n'));
+  assert.ok(txt.includes('Antiphon · Mode VIII · Graduale Romanum'));
+  assert.ok(txt.includes('Notes: Easter Vigil'));
+  assert.ok(txt.includes('Rubric: Paschal Time'));
+  assert.ok(txt.includes('--- LITURGICAL TEXT ---'));
+  assert.ok(txt.includes('Allelu-ia'));
+  assert.ok(txt.includes('--- SAINT MEINRAD CHANT & UNDERLAY ---'));
+  assert.ok(txt.includes('--- PSALM TONE & VERSES ---'));
+  assert.ok(txt.includes('Psalm 116'));
+  assert.ok(txt.includes('Laudáte Dóminum omnes gentes'));
+
+  const props = extractTextAppProperties(SAMPLE_PIECE, 'Alleluia Text', 'Easter Vigil');
+  assert.equal(props.cantusApp, 'cantus-meinrad');
+  assert.equal(props.itemKind, 'text');
+  assert.equal(props.title, 'Alleluia Text');
+  assert.equal(props.clef, 'C4');
+  assert.equal(props.tokenCount, '3');
+});
+
+test('constructs valid multipart/related Drive upload payloads for JSON and plain text', () => {
   const { body, contentType } = buildMultipartUploadBody(
     { name: 'Test.cantus.json', mimeType: 'application/json' },
     '{"hello":"chant"}',
@@ -85,6 +118,18 @@ test('constructs valid multipart/related Drive upload payloads', () => {
   assert.equal(contentType, 'multipart/related; boundary=test_boundary');
   assert.ok(body.includes('--test_boundary'));
   assert.ok(body.includes('"name":"Test.cantus.json"'));
+  assert.ok(body.includes('Content-Type: application/json; charset=UTF-8'));
   assert.ok(body.includes('{"hello":"chant"}'));
   assert.ok(body.endsWith('--test_boundary--'));
+
+  const textUpload = buildMultipartUploadBody(
+    { name: 'Alleluia.txt', mimeType: 'text/plain' },
+    'Alleluia\n',
+    'text_boundary',
+    'text/plain; charset=UTF-8'
+  );
+  assert.equal(textUpload.contentType, 'multipart/related; boundary=text_boundary');
+  assert.ok(textUpload.body.includes('Content-Type: text/plain; charset=UTF-8'));
+  assert.ok(textUpload.body.includes('Alleluia\n'));
+  assert.ok(textUpload.body.endsWith('--text_boundary--'));
 });

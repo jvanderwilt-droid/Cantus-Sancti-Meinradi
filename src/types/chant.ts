@@ -113,13 +113,15 @@ export type AppSection = 'engraver' | 'archive' | 'chart' | 'guide';
 
 export type EditorWorkflowMode = 'score' | 'psalm-tone' | 'pasteboard';
 
-export type DriveItemKind = 'excerpt' | 'snippet';
+export type DriveItemKind = 'excerpt' | 'snippet' | 'text';
 
 export interface DriveChantSummary {
   id: string;
   name: string;
   modifiedTime: string;
   itemKind: DriveItemKind;
+  mimeType?: string;
+  webViewLink?: string;
   title: string;
   mode: string;
   liturgicalType: string;

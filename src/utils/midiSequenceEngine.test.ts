@@ -70,6 +70,46 @@ test('classifies ascending, descending, arch, and valley MIDI clusters into Sole
   );
   assert.equal(clim?.kind, 'climacus');
   assert.deepEqual(clim?.pitches, [6, 5, 4]);
+
+  // Simultaneous 2-note chord (within 120ms) with Cephalicus selected -> Cephalicus descending [high, low] regardless of arrival order
+  const cephChord = classifyMidiClusterToToken(
+    [
+      { midi: 50, timestampMs: 100 }, // D3 (pos 2)
+      { midi: 57, timestampMs: 112 }, // A3 (pos 6)
+    ],
+    'C4',
+    0,
+    'cephalicus'
+  );
+  assert.equal(cephChord?.kind, 'cephalicus');
+  assert.deepEqual(cephChord?.pitches, [6, 2]);
+
+  // Simultaneous 2-note chord with Epiphonus selected -> Epiphonus ascending [low, high] regardless of arrival order
+  const epiphChord = classifyMidiClusterToToken(
+    [
+      { midi: 57, timestampMs: 100 }, // A3 (pos 6)
+      { midi: 50, timestampMs: 108 }, // D3 (pos 2)
+    ],
+    'C4',
+    0,
+    'epiphonus'
+  );
+  assert.equal(epiphChord?.kind, 'epiphonus');
+  assert.deepEqual(epiphChord?.pitches, [2, 6]);
+
+  // Simultaneous 3-note chord with Porrectus selected -> [high, low, mid] (e.g. B3 -> F3 -> G3)
+  const porrChord = classifyMidiClusterToToken(
+    [
+      { midi: 53, timestampMs: 100 }, // F3 (pos 4)
+      { midi: 55, timestampMs: 105 }, // G3 (pos 5)
+      { midi: 59, timestampMs: 115 }, // B3 (pos 7)
+    ],
+    'C4',
+    0,
+    'porrectus'
+  );
+  assert.equal(porrChord?.kind, 'porrectus');
+  assert.deepEqual(porrChord?.pitches, [7, 4, 5]);
 });
 
 test('detects automatic breathing marks from MIDI silence gaps', () => {

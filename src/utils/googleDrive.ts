@@ -14,6 +14,7 @@ import {
   createLineId,
   createTokenId,
   encodeLineToMeinrad,
+  encodePieceToPlainText,
   encodeTokenToMeinrad,
   getFirstPitchOfLine,
 } from './meinradEngine';
@@ -30,14 +31,101 @@ export class DriveAuthError extends Error {
 }
 
 export function sanitizeDriveFileName(title: string, itemKind: DriveItemKind): string {
+  const fallback =
+    itemKind === 'snippet'
+      ? 'Untitled Snippet'
+      : itemKind === 'text'
+      ? 'Untitled Chant Text'
+      : 'Untitled Chant';
   const base =
     title
       .trim()
       .replace(/[\\/:*?"<>|]+/g, '')
       .replace(/\s+/g, ' ')
-      .slice(0, 64) || (itemKind === 'snippet' ? 'Untitled Snippet' : 'Untitled Chant');
-  const ext = itemKind === 'snippet' ? '.snippet.json' : '.cantus.json';
+      .slice(0, 64) || fallback;
+  const ext =
+    itemKind === 'snippet'
+      ? '.snippet.json'
+      : itemKind === 'text'
+      ? '.txt'
+      : '.cantus.json';
   return base.toLowerCase().endsWith(ext) ? base : `${base}${ext}`;
+}
+
+/**
+ * Formats a completed chant piece (title, metadata, rubrics, lyric text, Meinrad Unicode staff lines,
+ * and optional Psalm Tone verses) as a clean UTF-8 plain text document for Google Drive storage.
+ */
+export function buildDriveCompletedTextContent(
+  piece: ChantPiece,
+  titleOverride?: string,
+  notes = ''
+): string {
+  const displayTitle = (titleOverride || piece.title || 'Untitled Chant').trim();
+  const headerMeta = [
+    piece.liturgicalType || 'Chant',
+    piece.mode ? `Mode ${piece.mode}` : '',
+    piece.sourceRef?.trim() || '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const sections: string[] = [displayTitle];
+  if (headerMeta) sections.push(headerMeta);
+  if (notes.trim()) sections.push(`Notes: ${notes.trim()}`);
+  if (piece.rubricNote?.trim()) sections.push(`Rubric: ${piece.rubricNote.trim()}`);
+
+  const plainLyrics = piece.lines
+    .map((line) =>
+      line.tokens
+        .map((t) => t.syllable.trim())
+        .filter(Boolean)
+        .join(' ')
+        .replace(/-\s+/g, '')
+    )
+    .filter(Boolean)
+    .join('\n');
+
+  if (plainLyrics) {
+    sections.push('', '--- LITURGICAL TEXT ---', plainLyrics);
+  }
+
+  const meinradAndSyllables = encodePieceToPlainText(piece, true).trim();
+  if (meinradAndSyllables) {
+    sections.push('', '--- SAINT MEINRAD CHANT & UNDERLAY ---', meinradAndSyllables);
+  }
+
+  if (piece.psalmTone) {
+    const toneLines: string[] = ['', '--- PSALM TONE & VERSES ---'];
+    if (piece.psalmTone.psalmTitle?.trim()) {
+      toneLines.push(piece.psalmTone.psalmTitle.trim());
+    }
+    const toneMeinrad = encodeLineToMeinrad(piece.psalmTone.toneLine);
+    if (toneMeinrad) {
+      toneLines.push(toneMeinrad);
+    }
+    if (piece.psalmTone.psalmText?.trim()) {
+      toneLines.push('', piece.psalmTone.psalmText.trim());
+    }
+    sections.push(...toneLines);
+  }
+
+  return `${sections.join('\n')}\n`;
+}
+
+export function extractTextAppProperties(
+  piece: ChantPiece,
+  titleOverride?: string,
+  notes = ''
+): Record<string, string> {
+  const base = extractAppProperties(
+    buildDriveExcerptPayload({ ...piece, title: titleOverride || piece.title }, notes)
+  );
+  return {
+    ...base,
+    itemKind: 'text',
+    liturgicalType: piece.liturgicalType || 'Completed Text',
+  };
 }
 
 export function buildDriveExcerptPayload(
@@ -130,8 +218,9 @@ export function extractAppProperties(payload: DriveStoredPayload): Record<string
 
 export function buildMultipartUploadBody(
   metadata: Record<string, unknown>,
-  jsonContent: string,
-  boundary = 'cantus_meinrad_boundary_9021'
+  content: string,
+  boundary = 'cantus_meinrad_boundary_9021',
+  contentMimeType = 'application/json; charset=UTF-8'
 ): { body: string; contentType: string } {
   const delimiter = `\r\n--${boundary}\r\n`;
   const closeDelimiter = `\r\n--${boundary}--`;
@@ -140,8 +229,8 @@ export function buildMultipartUploadBody(
     'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
     JSON.stringify(metadata) +
     delimiter +
-    'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
-    jsonContent +
+    `Content-Type: ${contentMimeType}\r\n\r\n` +
+    content +
     closeDelimiter;
 
   return {
@@ -274,6 +363,8 @@ export async function ensureCantusFolder(accessToken: string): Promise<string> {
 interface RawDriveFile {
   id: string;
   name: string;
+  mimeType?: string;
+  webViewLink?: string;
   modifiedTime?: string;
   appProperties?: Record<string, string>;
 }
@@ -281,19 +372,33 @@ interface RawDriveFile {
 function mapRawFileToSummary(file: RawDriveFile): DriveChantSummary {
   const props = file.appProperties || {};
   const inferredKind: DriveItemKind =
-    props.itemKind === 'snippet' || file.name.toLowerCase().endsWith('.snippet.json')
+    props.itemKind === 'text' ||
+    file.mimeType === 'text/plain' ||
+    file.name.toLowerCase().endsWith('.txt')
+      ? 'text'
+      : props.itemKind === 'snippet' || file.name.toLowerCase().endsWith('.snippet.json')
       ? 'snippet'
       : 'excerpt';
-  const fallbackTitle = file.name.replace(/\.(cantus|snippet)\.json$/i, '').replace(/\.json$/i, '');
+  const fallbackTitle = file.name
+    .replace(/\.(cantus|snippet)\.json$/i, '')
+    .replace(/\.(json|txt)$/i, '');
 
   return {
     id: file.id,
     name: file.name,
+    mimeType: file.mimeType,
+    webViewLink: file.webViewLink,
     modifiedTime: file.modifiedTime || new Date().toISOString(),
     itemKind: inferredKind,
     title: props.title || fallbackTitle,
     mode: props.mode || '',
-    liturgicalType: props.liturgicalType || (inferredKind === 'snippet' ? 'Neume Snippet' : 'Excerpt'),
+    liturgicalType:
+      props.liturgicalType ||
+      (inferredKind === 'snippet'
+        ? 'Neume Snippet'
+        : inferredKind === 'text'
+        ? 'Completed Text'
+        : 'Excerpt'),
     clef: (props.clef as ClefType) || 'C4',
     tokenCount: Number(props.tokenCount || 0) || 0,
     meinradPreview: props.meinradPreview || 'Bvv',
@@ -302,11 +407,13 @@ function mapRawFileToSummary(file: RawDriveFile): DriveChantSummary {
   };
 }
 
+const DRIVE_FILE_FIELDS = 'id,name,mimeType,webViewLink,modifiedTime,appProperties';
+
 export async function listDriveChantItems(accessToken: string): Promise<DriveChantSummary[]> {
   const q = encodeURIComponent(
-    `trashed = false and mimeType = 'application/json' and (appProperties has { key='cantusApp' and value='cantus-meinrad' } or name contains '.cantus.json' or name contains '.snippet.json')`
+    `trashed = false and (mimeType = 'application/json' or mimeType = 'text/plain') and (appProperties has { key='cantusApp' and value='cantus-meinrad' } or name contains '.cantus.json' or name contains '.snippet.json')`
   );
-  const fields = encodeURIComponent('files(id,name,modifiedTime,appProperties)');
+  const fields = encodeURIComponent(`files(${DRIVE_FILE_FIELDS})`);
   const res = await driveFetch(
     `${DRIVE_API_BASE}/files?q=${q}&orderBy=modifiedTime desc&pageSize=100&fields=${fields}`,
     accessToken
@@ -334,7 +441,44 @@ export async function createDriveItem(
     JSON.stringify(payload, null, 2)
   );
 
-  const fields = encodeURIComponent('id,name,modifiedTime,appProperties');
+  const fields = encodeURIComponent(DRIVE_FILE_FIELDS);
+  const res = await driveFetch(
+    `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=${fields}`,
+    accessToken,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body,
+    }
+  );
+  const raw = (await res.json()) as RawDriveFile;
+  return mapRawFileToSummary(raw);
+}
+
+export async function createDriveTextItem(
+  accessToken: string,
+  piece: ChantPiece,
+  title: string,
+  notes = ''
+): Promise<DriveChantSummary> {
+  const folderId = await ensureCantusFolder(accessToken);
+  const fileName = sanitizeDriveFileName(title, 'text');
+  const appProperties = extractTextAppProperties(piece, title, notes);
+  const textContent = buildDriveCompletedTextContent(piece, title, notes);
+
+  const { body, contentType } = buildMultipartUploadBody(
+    {
+      name: fileName,
+      mimeType: 'text/plain',
+      parents: [folderId],
+      appProperties,
+    },
+    textContent,
+    undefined,
+    'text/plain; charset=UTF-8'
+  );
+
+  const fields = encodeURIComponent(DRIVE_FILE_FIELDS);
   const res = await driveFetch(
     `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=${fields}`,
     accessToken,
@@ -366,7 +510,43 @@ export async function updateDriveItem(
     JSON.stringify(payload, null, 2)
   );
 
-  const fields = encodeURIComponent('id,name,modifiedTime,appProperties');
+  const fields = encodeURIComponent(DRIVE_FILE_FIELDS);
+  const res = await driveFetch(
+    `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(fileId)}?uploadType=multipart&fields=${fields}`,
+    accessToken,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': contentType },
+      body,
+    }
+  );
+  const raw = (await res.json()) as RawDriveFile;
+  return mapRawFileToSummary(raw);
+}
+
+export async function updateDriveTextItem(
+  accessToken: string,
+  fileId: string,
+  piece: ChantPiece,
+  title: string,
+  notes = ''
+): Promise<DriveChantSummary> {
+  const fileName = sanitizeDriveFileName(title, 'text');
+  const appProperties = extractTextAppProperties(piece, title, notes);
+  const textContent = buildDriveCompletedTextContent(piece, title, notes);
+
+  const { body, contentType } = buildMultipartUploadBody(
+    {
+      name: fileName,
+      mimeType: 'text/plain',
+      appProperties,
+    },
+    textContent,
+    undefined,
+    'text/plain; charset=UTF-8'
+  );
+
+  const fields = encodeURIComponent(DRIVE_FILE_FIELDS);
   const res = await driveFetch(
     `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(fileId)}?uploadType=multipart&fields=${fields}`,
     accessToken,
@@ -394,6 +574,17 @@ export async function downloadDriveItem(
     throw new Error('Selected Google Drive file is not a valid Cantus Sancti Meinradi excerpt or snippet.');
   }
   return parsed;
+}
+
+export async function downloadDriveTextItem(
+  accessToken: string,
+  fileId: string
+): Promise<string> {
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
+    accessToken
+  );
+  return res.text();
 }
 
 export async function deleteDriveItem(accessToken: string, fileId: string): Promise<void> {

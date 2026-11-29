@@ -4,6 +4,8 @@ import {
   CloudDownload,
   CloudUpload,
   Copy,
+  ExternalLink,
+  FileText,
   FileUp,
   LogOut,
   Plus,
@@ -39,6 +41,8 @@ interface ArchiveViewProps {
   onDriveOpenSaveModal: (kind: DriveItemKind) => void;
   onDriveRetrieveExcerpt: (item: DriveChantSummary) => void;
   onDriveInsertSnippet: (item: DriveChantSummary) => void;
+  onDriveCopyText: (item: DriveChantSummary) => void;
+  onDriveDownloadText: (item: DriveChantSummary) => void;
   onDriveRequestOverwrite: (item: DriveChantSummary) => void;
   onDriveRequestDelete: (item: DriveChantSummary) => void;
 }
@@ -48,6 +52,7 @@ const DRIVE_FILTERS: Array<{ id: 'all' | DriveItemKind; label: string }> = [
   { id: 'all', label: 'All Drive Items' },
   { id: 'excerpt', label: 'Full Excerpts' },
   { id: 'snippet', label: 'Neume Snippets' },
+  { id: 'text', label: 'Completed Texts' },
 ];
 
 export function ArchiveView({
@@ -72,6 +77,8 @@ export function ArchiveView({
   onDriveOpenSaveModal,
   onDriveRetrieveExcerpt,
   onDriveInsertSnippet,
+  onDriveCopyText,
+  onDriveDownloadText,
   onDriveRequestOverwrite,
   onDriveRequestDelete,
 }: ArchiveViewProps) {
@@ -148,7 +155,7 @@ export function ArchiveView({
           <p className="mt-1 text-sm text-[#57534E]">
             {sourceTab === 'local'
               ? `${pieces.length} saved ${pieces.length === 1 ? 'chant' : 'chants'} ready to edit, print, or export.`
-              : 'Store full Gregorian excerpts and reusable neume snippets in Google Drive for access across devices.'}
+              : 'Store full Gregorian excerpts, reusable neume snippets, and completed liturgical texts (.txt) in Google Drive.'}
           </p>
         </div>
 
@@ -218,6 +225,14 @@ export function ArchiveView({
           ) : (
             driveSignedIn && (
               <>
+                <button
+                  type="button"
+                  onClick={() => onDriveOpenSaveModal('text')}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#D6CEBE] bg-white px-3.5 py-2 text-xs font-medium text-[#1C1917] transition-colors hover:bg-[#F3EFE7] whitespace-nowrap"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Save Completed Text</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => onDriveOpenSaveModal('snippet')}
@@ -425,13 +440,14 @@ export function ArchiveView({
         >
           <Cloud className="mx-auto h-9 w-9 text-[#9B2226]" aria-hidden="true" />
           <h2 className="mt-3 font-serif text-2xl font-semibold text-[#1C1917]">
-            Google Drive Excerpt &amp; Snippet Library
+            Google Drive Excerpt, Snippet &amp; Text Library
           </h2>
           <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-[#57534E]">
-            Sign in with Google to save complete chant scores and reusable Solesmes neume snippets
-            inside your personal <strong className="font-medium text-[#1C1917]">{DRIVE_FOLDER_NAME}</strong>{' '}
-            folder. Retrieve full chants or insert saved melodic snippets directly into any active
-            staff line.
+            Sign in with Google to save complete chant scores, reusable Solesmes neume snippets,
+            and finished liturgical texts (.txt) inside your personal{' '}
+            <strong className="font-medium text-[#1C1917]">{DRIVE_FOLDER_NAME}</strong> folder.
+            Retrieve full chants, insert melodic snippets into any active staff line, or copy and
+            download completed text documents across devices.
           </p>
           <div className="mt-6 flex justify-center">
             <GoogleSignInButton
@@ -536,8 +552,9 @@ export function ArchiveView({
                 No chant files in Google Drive yet
               </p>
               <p className="mt-1 text-sm text-[#57534E]">
-                Save your current chant score or a reusable neume phrase from Line{' '}
-                {activeLineIndex + 1} to build your cloud library.
+                Save your current chant score, a reusable neume phrase from Line{' '}
+                {activeLineIndex + 1}, or a completed liturgical text (.txt) to build your cloud
+                library.
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2.5">
                 <button
@@ -553,6 +570,13 @@ export function ArchiveView({
                   className="rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-4 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F3EFE7]"
                 >
                   Save Line {activeLineIndex + 1} as Snippet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDriveOpenSaveModal('text')}
+                  className="rounded-md border border-[#D6CEBE] bg-[#FBF9F5] px-4 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F3EFE7]"
+                >
+                  Save Completed Text (.txt)
                 </button>
               </div>
             </div>
@@ -572,7 +596,11 @@ export function ArchiveView({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-[#78716C]">
                           <span className="font-medium text-[#9B2226]">
-                            {item.itemKind === 'snippet' ? 'Neume Snippet' : item.liturgicalType}
+                            {item.itemKind === 'snippet'
+                              ? 'Neume Snippet'
+                              : item.itemKind === 'text'
+                              ? 'Completed Text (.txt)'
+                              : item.liturgicalType}
                           </span>
                           {item.mode && (
                             <>
@@ -633,6 +661,38 @@ export function ArchiveView({
                               Open as Chant
                             </button>
                           </>
+                        ) : item.itemKind === 'text' ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => onDriveCopyText(item)}
+                              className="inline-flex items-center gap-1.5 rounded-md bg-[#1C1917] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#292524] disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>{isBusy ? 'Loading...' : 'Copy Text'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => onDriveDownloadText(item)}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-[#D6CEBE] bg-white px-3 py-2 text-xs font-medium text-[#1C1917] hover:bg-[#F3EFE7] disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <CloudDownload className="h-3.5 w-3.5" />
+                              <span>Download .txt</span>
+                            </button>
+                            {item.webViewLink && (
+                              <a
+                                href={item.webViewLink}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-[#D6CEBE] bg-white px-3 py-2 text-xs font-medium text-[#57534E] hover:bg-[#F3EFE7] hover:text-[#1C1917] whitespace-nowrap"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                <span>Drive</span>
+                              </a>
+                            )}
+                          </>
                         ) : (
                           <button
                             type="button"
@@ -653,6 +713,8 @@ export function ArchiveView({
                           title={
                             item.itemKind === 'snippet'
                               ? `Overwrite this snippet with active Line ${activeLineIndex + 1}`
+                              : item.itemKind === 'text'
+                              ? 'Overwrite this completed text file with your current chant'
                               : 'Overwrite this Drive file with your current chant'
                           }
                         >

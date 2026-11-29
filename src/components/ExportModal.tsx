@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Check,
+  CloudUpload,
   Copy,
   Download,
   FileCode2,
@@ -10,7 +11,7 @@ import {
   Printer,
   X,
 } from 'lucide-react';
-import type { ChantPiece } from '../types/chant';
+import type { ChantPiece, DriveItemKind } from '../types/chant';
 import {
   buildMeinradDocx,
   buildPieceSvg,
@@ -23,6 +24,7 @@ interface ExportModalProps {
   piece: ChantPiece;
   allPieces: ChantPiece[];
   onClose: () => void;
+  onSaveToDrive?: (kind: DriveItemKind) => void;
 }
 
 function slugify(title: string): string {
@@ -43,7 +45,13 @@ function triggerDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function ExportModal({ isOpen, piece, allPieces, onClose }: ExportModalProps) {
+export function ExportModal({
+  isOpen,
+  piece,
+  allPieces,
+  onClose,
+  onSaveToDrive,
+}: ExportModalProps) {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -259,6 +267,20 @@ export function ExportModal({ isOpen, piece, allPieces, onClose }: ExportModalPr
                 {copied ? <Check className="h-3.5 w-3.5 text-[#14532D]" /> : <Copy className="h-3.5 w-3.5" />}
                 <span>{copied ? 'Copied Text' : 'Copy Meinrad Text'}</span>
               </button>
+              {onSaveToDrive && (
+                <button
+                  type="button"
+                  data-testid="export-save-to-drive-btn"
+                  onClick={() => {
+                    onClose();
+                    onSaveToDrive('text');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#9B2226]/40 bg-white px-3.5 py-2 text-xs font-medium text-[#9B2226] hover:bg-[#9B2226]/5 whitespace-nowrap"
+                >
+                  <CloudUpload className="h-3.5 w-3.5" />
+                  <span>Save to Google Drive</span>
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">

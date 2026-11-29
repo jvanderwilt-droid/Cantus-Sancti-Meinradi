@@ -188,62 +188,190 @@ export function buildDefaultShapePitches(kind: NeumeKind, anchor: StaffPos): Sta
 }
 
 /**
- * Normalizes user-entered exact pitches in Multi-Pitch mode so that the engraved Meinrad neume
- * ALWAYS matches the exact melodic contour the user clicked/played instead of silently inverting notes.
+ * Resolves user-entered multi-pitch inputs (either played simultaneously as a chord
+ * or entered sequentially) into the exact Solesmes neume and pitch contour.
+ * Always honors the user's explicitly selected multi-pitch neume (Podatus, Clivis,
+ * Epiphonus, Cephalicus, Quilisma, Porrectus, Torculus, Scandicus, Climacus) across
+ * ANY interval on the 12-step staff, without hijacking or splitting into multiple neumes.
  */
 export function normalizeMultiPitchNeume(
   requestedKind: NeumeKind,
-  rawPitches: StaffPos[]
+  rawPitches: StaffPos[],
+  options?: { isChord?: boolean }
 ): { kind: NeumeKind; pitches: StaffPos[] } {
   const pitches = rawPitches.map(clampPos);
+  const isChord = Boolean(options?.isChord);
   if (pitches.length === 0) return { kind: 'punctum', pitches: [5] };
   if (pitches.length === 1) return { kind: requestedKind, pitches };
 
   if (pitches.length === 2) {
     const [a, b] = pitches;
-    if (a < b) {
-      if (requestedKind === 'quilisma' || requestedKind === 'epiphonus' || requestedKind === 'podatus') {
-        return { kind: requestedKind, pitches: [a, b] };
-      }
-      return { kind: 'podatus', pitches: [a, b] };
+    if (a === b) {
+      if (requestedKind === 'bivirga') return { kind: 'bivirga', pitches: [a] };
+      return { kind: 'bistropha', pitches: [a] };
     }
-    if (a > b) {
-      if (requestedKind === 'cephalicus' || requestedKind === 'clivis') {
-        return { kind: requestedKind, pitches: [a, b] };
-      }
-      return { kind: 'clivis', pitches: [a, b] };
+
+    const low = Math.min(a, b) as StaffPos;
+    const high = Math.max(a, b) as StaffPos;
+
+    // Ascending 2-note neumes: combine ANY two distinct pitches ascending [low, high]
+    // whether played simultaneously as a chord or entered sequentially in either order.
+    if (
+      requestedKind === 'podatus' ||
+      requestedKind === 'epiphonus' ||
+      requestedKind === 'quilisma'
+    ) {
+      return { kind: requestedKind, pitches: [low, high] };
     }
-    // Unison (a === b)
-    if (requestedKind === 'bivirga') return { kind: 'bivirga', pitches: [a] };
-    return { kind: 'bistropha', pitches: [a] };
+
+    // Descending 2-note neumes: combine ANY two distinct pitches descending [high, low]
+    // whether played simultaneously as a chord or entered sequentially in either order.
+    if (requestedKind === 'clivis' || requestedKind === 'cephalicus') {
+      return { kind: requestedKind, pitches: [high, low] };
+    }
+
+    // Generic fallback when no specific 2-note neume was selected
+    if (isChord) return { kind: 'podatus', pitches: [low, high] };
+    return a < b ? { kind: 'podatus', pitches: [a, b] } : { kind: 'clivis', pitches: [a, b] };
   }
 
-  // 3+ pitches: match exact contour (arch, valley, ascending, descending)
+  // 3+ pitches: honor explicitly selected 3-note neume across arbitrary wide intervals
   const [a, b, c] = pitches;
-  if (a < b && b > c) {
-    return { kind: 'torculus', pitches: [a, b, c] };
-  }
-  if (a > b && b < c) {
-    return { kind: 'porrectus', pitches: [a, b, c] };
-  }
-  if (a < b && b < c) {
-    return { kind: 'scandicus', pitches: [a, b, c] };
-  }
-  if (a > b && b > c) {
-    return { kind: 'climacus', pitches: pitches.slice(0, 4) };
-  }
+  const sortedAsc = [a, b, c].sort((x, y) => x - y) as [StaffPos, StaffPos, StaffPos];
+  const [low, mid, high] = sortedAsc;
+
   if (a === b && b === c) {
     return { kind: 'tristropha', pitches: [a] };
   }
 
-  // Mixed step + repeated note (e.g. a == b < c or a < b == c): keep requested 3-note shape or best fit
-  if (a <= b && b <= c && a < c) {
-    return { kind: 'scandicus', pitches: [a, clampPos(Math.min(c - 1, Math.max(a + 1, b))), c] };
+  if (requestedKind === 'porrectus') {
+    // High -> Low -> High (including wide start drop > 1 step + adjacent or wide final rise)
+    if (!isChord && a > b && b < c) {
+      return { kind: 'porrectus', pitches: [a, b, c] };
+    }
+    if (low < high) {
+      // Simultaneous 3-note chord (e.g. {F3, G3, B3}) -> [B3, F3, G3] (high start, low dip, middle end)
+      const endPitch = mid > low ? mid : high;
+      return { kind: 'porrectus', pitches: [high, low, endPitch] };
+    }
+    return { kind: 'porrectus', pitches: [a, b, c] };
   }
-  if (a >= b && b >= c && a > c) {
-    return { kind: 'climacus', pitches: [a, clampPos(Math.max(c + 1, Math.min(a - 1, b))), c] };
+
+  if (requestedKind === 'torculus') {
+    // Low -> High -> Low
+    if (!isChord && a < b && b > c) {
+      return { kind: 'torculus', pitches: [a, b, c] };
+    }
+    if (low < high) {
+      const endPitch = mid < high ? mid : low;
+      return { kind: 'torculus', pitches: [low, high, endPitch] };
+    }
+    return { kind: 'torculus', pitches: [a, b, c] };
   }
+
+  if (requestedKind === 'scandicus') {
+    if (!isChord && a < b && b < c) {
+      return { kind: 'scandicus', pitches: [a, b, c] };
+    }
+    if (low < mid && mid < high) {
+      return { kind: 'scandicus', pitches: [low, mid, high] };
+    }
+    // Deduplicate if 2 pitches collided while still honoring ascending shape
+    const n1 = Math.min(low, 9) as StaffPos;
+    const n2 = Math.min(Math.max(n1 + 1, mid), 10) as StaffPos;
+    const n3 = clampPos(Math.max(n2 + 1, high));
+    return { kind: 'scandicus', pitches: [n1, n2, n3] };
+  }
+
+  if (requestedKind === 'climacus') {
+    if (!isChord && a > b && b > c) {
+      return { kind: 'climacus', pitches: pitches.slice(0, 4) };
+    }
+    if (high > mid && mid > low) {
+      return { kind: 'climacus', pitches: [high, mid, low] };
+    }
+    const n1 = Math.max(high, 2) as StaffPos;
+    const n2 = Math.max(Math.min(n1 - 1, mid), 1) as StaffPos;
+    const n3 = clampPos(Math.min(n2 - 1, low));
+    return { kind: 'climacus', pitches: [n1, n2, n3] };
+  }
+
+  // Generic contour fallback when requestedKind is not a specific 3-note neume
+  if (a < b && b > c) return { kind: 'torculus', pitches: [a, b, c] };
+  if (a > b && b < c) return { kind: 'porrectus', pitches: [a, b, c] };
+  if (a < b && b < c) return { kind: 'scandicus', pitches: [a, b, c] };
+  if (a > b && b > c) return { kind: 'climacus', pitches: pitches.slice(0, 4) };
   return { kind: requestedKind, pitches };
+}
+
+/**
+ * Preserves a token's wide intervals when switching its neume type in-place
+ * (e.g. Podatus [D3, A3] <-> Epiphonus [D3, A3] <-> Clivis [A3, D3] <-> Cephalicus [A3, D3]).
+ */
+export function adaptPitchesForNeumeKind(
+  currentPitches: StaffPos[],
+  targetKind: NeumeKind
+): StaffPos[] {
+  const safe = currentPitches.length > 0 ? currentPitches.map(clampPos) : [5 as StaffPos];
+  const anchor = safe[0];
+
+  switch (targetKind) {
+    case 'podatus':
+    case 'epiphonus':
+    case 'quilisma': {
+      if (safe.length >= 2) {
+        const low = Math.min(safe[0], safe[1]) as StaffPos;
+        const high = Math.max(safe[0], safe[1]) as StaffPos;
+        if (low < high) return [low, high];
+      }
+      return buildDefaultShapePitches(targetKind, anchor);
+    }
+    case 'clivis':
+    case 'cephalicus': {
+      if (safe.length >= 2) {
+        const low = Math.min(safe[0], safe[1]) as StaffPos;
+        const high = Math.max(safe[0], safe[1]) as StaffPos;
+        if (low < high) return [high, low];
+      }
+      return buildDefaultShapePitches(targetKind, anchor);
+    }
+    case 'porrectus': {
+      if (safe.length >= 3) {
+        return normalizeMultiPitchNeume('porrectus', safe.slice(0, 3)).pitches;
+      }
+      if (safe.length === 2) {
+        const low = Math.min(safe[0], safe[1]) as StaffPos;
+        const high = Math.max(safe[0], safe[1]) as StaffPos;
+        if (low < high) {
+          // Preserve wide drop from high to low, rising 1 step to final pitch
+          return [high, low, clampPos(low + 1)];
+        }
+      }
+      return buildDefaultShapePitches(targetKind, anchor);
+    }
+    case 'torculus': {
+      if (safe.length >= 3) {
+        return normalizeMultiPitchNeume('torculus', safe.slice(0, 3)).pitches;
+      }
+      if (safe.length === 2) {
+        const low = Math.min(safe[0], safe[1]) as StaffPos;
+        const high = Math.max(safe[0], safe[1]) as StaffPos;
+        if (low < high) {
+          return [low, high, clampPos(high - 1)];
+        }
+      }
+      return buildDefaultShapePitches(targetKind, anchor);
+    }
+    case 'scandicus':
+    case 'climacus': {
+      if (safe.length >= 3) {
+        return normalizeMultiPitchNeume(targetKind, safe.slice(0, 3)).pitches;
+      }
+      return buildDefaultShapePitches(targetKind, anchor);
+    }
+    default:
+      return [anchor];
+  }
 }
 
 function encodeSpacing(units: number | undefined): string {
@@ -438,6 +566,7 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
     }
     case 'epiphonus': {
       // Podatus liquescent: U+EB5x (0..10, zero-width) + top diminished U+EB4x (1..11, aw=84)
+      // Over-types vertical right-edge connecting bars (U+EC9x) for ANY interval >= 3rd (2+ steps).
       let low = Math.min(p0, p1) as StaffPos;
       let high = Math.max(p0, p1) as StaffPos;
       if (low === high) {
@@ -446,7 +575,7 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
       }
       if (low > 10) low = 10 as StaffPos;
       high = Math.max(1, Math.min(high, 11)) as StaffPos;
-      const sidebar = high - low >= 3 ? buildConnectingBars(low, high) : '';
+      const sidebar = high - low >= 2 ? buildConnectingBars(low, high) : '';
       body =
         ledgerForPos(low) +
         ledgerForPos(high) +
@@ -457,6 +586,8 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
     }
     case 'cephalicus': {
       // Clivis liquescent: U+EB6x (0..11, zero-width) + diminished lower curve U+EB7x (0..10, zero-width) + staff 'v'
+      // Over-types vertical right-edge connecting bars (U+EC9x after 'v', landing at x=79..88)
+      // so Cephalicus seamlessly connects ANY two pitches (3rd, 4th, 5th, 6th, 7th, octave+).
       let high = Math.max(p0, p1) as StaffPos;
       let low = Math.min(p0, p1) as StaffPos;
       if (high === low) {
@@ -464,12 +595,14 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
         low = clampPos(high - 1);
       }
       low = Math.min(low, 10) as StaffPos;
+      const sidebar = high - low >= 2 ? buildConnectingBars(low, high) : '';
       body =
         ledgerForPos(high) +
         ledgerForPos(low) +
         pua(0xEB6, high) +
         pua(0xEB7, low) +
-        'v';
+        'v' +
+        sidebar;
       break;
     }
     case 'bistropha': {

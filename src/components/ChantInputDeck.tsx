@@ -19,7 +19,7 @@ import type {
   StaffPos,
 } from '../types/chant';
 import {
-  buildDefaultShapePitches,
+  adaptPitchesForNeumeKind,
   clampPos,
   encodeTokenToMeinrad,
   formatCodepoints,
@@ -181,23 +181,12 @@ export function ChantInputDeck({
               Solesmes Neumes
             </h2>
 
-            {/* Segmented switch: 1-Click Shape vs Exact Pitches vs Smart MIDI */}
+            {/* Segmented switch: Exact Pitches / Chord (default) vs 1-Click Preset vs Smart MIDI */}
             <div
               role="group"
               aria-label="Neume pitch entry mode"
               className="inline-flex items-center rounded-md border border-[#D6CEBE] bg-[#FBF9F5] p-0.5 text-xs"
             >
-              <button
-                type="button"
-                onClick={() => onChangeEntryStyle('auto')}
-                className={`rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
-                  entryStyle === 'auto'
-                    ? 'bg-[#1C1917] text-white'
-                    : 'text-[#57534E] hover:text-[#1C1917]'
-                }`}
-              >
-                1-Click Shape
-              </button>
               <button
                 type="button"
                 onClick={() => onChangeEntryStyle('multi')}
@@ -207,7 +196,18 @@ export function ChantInputDeck({
                     : 'text-[#57534E] hover:text-[#1C1917]'
                 }`}
               >
-                Exact Pitches
+                Exact Pitches / Chord
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeEntryStyle('auto')}
+                className={`rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                  entryStyle === 'auto'
+                    ? 'bg-[#1C1917] text-white'
+                    : 'text-[#57534E] hover:text-[#1C1917]'
+                }`}
+              >
+                1-Click Preset
               </button>
               <button
                 type="button"
@@ -325,9 +325,11 @@ export function ChantInputDeck({
             <span className="text-xs text-[#78716C]">·</span>
             <span className="text-xs text-[#57534E]">
               {entryStyle === 'smart-midi'
-                ? 'Play connected notes (<360ms) to auto-form Podatus, Clivis, Torculus, or Porrectus; pause (>1.1s) for breath marks'
-                : entryStyle === 'multi' && needed > 1
-                ? `Note ${pendingPitches.length + 1} of ${needed} for ${getNeumeDisplayName(activeNeume)} (exact intervals)`
+                ? 'Play chord or legato notes (<360ms) to auto-form neumes at any interval; pause (>1.1s) for breath marks'
+                : entryStyle === 'multi' && needed === 2
+                ? `Play both pitches together (MIDI chord) or enter pitch ${pendingPitches.length + 1} of 2 for ${getNeumeDisplayName(activeNeume)} (any interval)`
+                : entryStyle === 'multi' && needed === 3
+                ? `Play all 3 pitches together (chord) or sequentially (${pendingPitches.length + 1} of 3) for ${getNeumeDisplayName(activeNeume)} (any interval)`
                 : `Click a staff step or play MIDI to insert ${getNeumeDisplayName(activeNeume)}`}
             </span>
 
@@ -588,12 +590,7 @@ export function ChantInputDeck({
                     value={selectedToken.kind}
                     onChange={(e) => {
                       const nextKind = e.target.value as NeumeKind;
-                      const anchor = selectedToken.pitches[0] ?? (5 as StaffPos);
-                      const req = requiredNotesForNeume(nextKind);
-                      const nextPitches =
-                        selectedToken.pitches.length === req
-                          ? selectedToken.pitches
-                          : buildDefaultShapePitches(nextKind, anchor);
+                      const nextPitches = adaptPitchesForNeumeKind(selectedToken.pitches, nextKind);
                       onUpdateSelectedToken({ kind: nextKind, pitches: nextPitches });
                     }}
                     className="rounded border border-[#D6CEBE] bg-white px-2 py-1 text-xs font-medium text-[#1C1917] focus:border-[#9B2226] focus:outline-none"
