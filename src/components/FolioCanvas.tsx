@@ -43,6 +43,7 @@ interface FolioCanvasProps {
   piece: ChantPiece;
   workflowMode: EditorWorkflowMode;
   activeLineIndex: number;
+  cursorIndex: number;
   selectedTokenId: string | null;
   playingTokenId: string | null;
   isPlaying: boolean;
@@ -53,6 +54,7 @@ interface FolioCanvasProps {
   zoomScale: number;
   onSelectLine: (lineIndex: number) => void;
   onSelectToken: (lineIndex: number, tokenId: string) => void;
+  onPlaceCursor: (lineIndex: number, gapIndex: number) => void;
   onUpdateLineSettings: (lineIndex: number, patch: Partial<ChantLine>) => void;
   onAddLine: () => void;
   onDeleteLine: (lineIndex: number) => void;
@@ -76,6 +78,7 @@ export function FolioCanvas({
   piece,
   workflowMode,
   activeLineIndex,
+  cursorIndex,
   selectedTokenId,
   playingTokenId,
   isPlaying,
@@ -86,6 +89,7 @@ export function FolioCanvas({
   zoomScale,
   onSelectLine,
   onSelectToken,
+  onPlaceCursor,
   onUpdateLineSettings,
   onAddLine,
   onDeleteLine,
@@ -426,10 +430,32 @@ export function FolioCanvas({
                       </span>
                     </div>
 
+                    {/* Start-of-line clickable cursor slot (index 0: prepend before first neume) */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlaceCursor(lineIdx, 0);
+                      }}
+                      aria-label={`Place cursor at start of Line ${lineIdx + 1}`}
+                      title="Click to insert before the first neume"
+                      className="no-print relative inline-flex w-2 shrink-0 flex-col items-center self-stretch hover:bg-[#9B2226]/10 focus-visible:outline-2 focus-visible:outline-[#9B2226]"
+                    >
+                      {isActiveLine && cursorIndex === 0 && (
+                        <span
+                          data-testid="staff-cursor-caret"
+                          data-cursor-index="0"
+                          aria-label="Insertion cursor at start of line"
+                          className="pointer-events-none absolute inset-y-1 left-1/2 w-[2.5px] -translate-x-1/2 rounded-full bg-[#9B2226] shadow-[0_0_0_1px_rgba(255,255,255,0.85)]"
+                        />
+                      )}
+                    </button>
+
                     {/* Tokens (each token renders its rhythmic guide + authentic Meinrad glyph + seamless staff continuation + syllable underneath) */}
                     {line.tokens.map((token, tokIdx) => {
                       const encoded = encodeTokenToMeinrad(token);
                       const isSelected = token.id === selectedTokenId;
+                      const isCursorAfter = isActiveLine && cursorIndex === tokIdx + 1;
                       const isAutoSyncTarget =
                         autoSyncLyrics && isSelected && tokenAcceptsSyllable(token);
                       const isTokenPlaying = token.id === playingTokenId;
@@ -445,6 +471,8 @@ export function FolioCanvas({
                         <button
                           key={token.id}
                           type="button"
+                          data-testid={`chant-token-${lineIdx}-${tokIdx}`}
+                          data-token-kind={token.kind}
                           data-auto-sync-target={isAutoSyncTarget ? 'true' : undefined}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -496,7 +524,8 @@ export function FolioCanvas({
                             </span>
                           )}
 
-                          <span className="relative block w-full overflow-hidden">
+                          {/* Do NOT put overflow-hidden on the outer glyph span: negative-LSB Meinrad ledger lines & left sidebars must extend cleanly */}
+                          <span className="relative block w-full">
                             {hasStaffUnderlay && (
                               <span
                                 aria-hidden="true"
@@ -507,7 +536,7 @@ export function FolioCanvas({
                               </span>
                             )}
                             <span
-                              className={`relative block font-meinrad ${
+                              className={`relative block font-meinrad whitespace-nowrap ${
                                 isTokenPlaying ? 'text-[#9B2226]' : 'text-[#1C1917]'
                               }`}
                               style={{ fontSize: `${meinradPx}px` }}
@@ -542,6 +571,16 @@ export function FolioCanvas({
                               className="no-print absolute inset-x-0 bottom-0 h-[2px] bg-[#9B2226]"
                             />
                           )}
+
+                          {/* Active Insertion Caret immediately after this token */}
+                          {isCursorAfter && (
+                            <span
+                              data-testid="staff-cursor-caret"
+                              data-cursor-index={String(tokIdx + 1)}
+                              aria-label={`Insertion cursor after token ${tokIdx + 1}`}
+                              className="no-print pointer-events-none absolute -right-[1.5px] top-1 bottom-1 z-10 w-[2.5px] rounded-full bg-[#9B2226] shadow-[0_0_0_1px_rgba(255,255,255,0.85)]"
+                            />
+                          )}
                         </button>
                       );
                     })}
@@ -558,7 +597,7 @@ export function FolioCanvas({
                           className="font-meinrad block text-[#1C1917]"
                           style={{ fontSize: `${meinradPx}px` }}
                         >
-                          {'v' + pua(0xEAA, Math.min(nextPitch, 10))}
+                          {'v' + pua(0xEAA, Math.min(nextPitch, 11))}
                         </span>
                         <span
                           className="mt-2 font-serif text-transparent"
@@ -568,6 +607,20 @@ export function FolioCanvas({
                           ·
                         </span>
                       </div>
+                    )}
+
+                    {/* End-of-line clickable cursor slot */}
+                    {line.tokens.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPlaceCursor(lineIdx, line.tokens.length);
+                        }}
+                        aria-label={`Place cursor at end of Line ${lineIdx + 1}`}
+                        title="Click to append at end of line"
+                        className="no-print ml-0.5 inline-flex min-w-[20px] flex-1 self-stretch hover:bg-[#9B2226]/5 focus-visible:outline-none"
+                      />
                     )}
 
                     {/* Empty line prompt */}

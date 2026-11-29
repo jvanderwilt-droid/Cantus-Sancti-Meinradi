@@ -219,3 +219,179 @@ test('builds valid OpenXML DOCX archive and standalone SVG export', () => {
   assert.ok(svg.startsWith('<?xml'));
   assert.ok(svg.includes('font-family="Meinrad, serif"'));
 });
+
+test('every neume type across ALL 12 staff positions (0..11), intervals, and marks emits ONLY codepoints present in meinrad-2021-05-09.ttf', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { buildDefaultShapePitches, normalizeMultiPitchNeume } = await import('./meinradEngine');
+
+  // Parse actual cmap format 4 from public/fonts/meinrad-2021-05-09.ttf
+  const ttfPath = path.resolve(process.cwd(), 'public/fonts/meinrad-2021-05-09.ttf');
+  const buf = fs.readFileSync(ttfPath);
+  const numTables = buf.readUInt16BE(4);
+  let cmapOffset = 0;
+  for (let i = 0; i < numTables; i++) {
+    const tag = buf.toString('ascii', 12 + i * 16, 16 + i * 16);
+    if (tag === 'cmap') {
+      cmapOffset = buf.readUInt32BE(20 + i * 16);
+      break;
+    }
+  }
+  assert.ok(cmapOffset > 0, 'cmap table must exist in Meinrad TTF');
+
+  const validCodepoints = new Set<number>();
+  const numSubtables = buf.readUInt16BE(cmapOffset + 2);
+  for (let i = 0; i < numSubtables; i++) {
+    const subOff = cmapOffset + buf.readUInt32BE(cmapOffset + 8 + i * 8);
+    if (buf.readUInt16BE(subOff) === 4) {
+      const segCount = buf.readUInt16BE(subOff + 6) / 2;
+      const endCodesOffset = subOff + 14;
+      const startCodesOffset = endCodesOffset + segCount * 2 + 2;
+      const idDeltaOffset = startCodesOffset + segCount * 2;
+      const idRangeOffsetPos = idDeltaOffset + segCount * 2;
+      for (let s = 0; s < segCount; s++) {
+        const start = buf.readUInt16BE(startCodesOffset + s * 2);
+        const end = buf.readUInt16BE(endCodesOffset + s * 2);
+        const delta = buf.readInt16BE(idDeltaOffset + s * 2);
+        const rangeOff = buf.readUInt16BE(idRangeOffsetPos + s * 2);
+        if (start === 0xffff) continue;
+        for (let cp = start; cp <= end; cp++) {
+          let gid: number;
+          if (rangeOff === 0) {
+            gid = (cp + delta) & 0xffff;
+          } else {
+            const ptr = idRangeOffsetPos + s * 2 + rangeOff + (cp - start) * 2;
+            gid = buf.readUInt16BE(ptr);
+            if (gid !== 0) gid = (gid + delta) & 0xffff;
+          }
+          if (gid !== 0) validCodepoints.add(cp);
+        }
+      }
+      break;
+    }
+  }
+
+  const assertAllGlyphsExist = (label: string, encoded: string) => {
+    assert.ok(encoded.length > 0, `${label} produced empty string`);
+    for (const ch of encoded) {
+      const cp = ch.codePointAt(0)!;
+      assert.ok(
+        validCodepoints.has(cp),
+        `${label} emitted missing glyph U+${cp.toString(16).toUpperCase().padStart(4, '0')} in "${encoded}"`
+      );
+    }
+  };
+
+  const allKinds = [
+    'punctum',
+    'virga',
+    'rhombus',
+    'podatus',
+    'clivis',
+    'torculus',
+    'porrectus',
+    'climacus',
+    'scandicus',
+    'quilisma',
+    'oriscus',
+    'apostropha',
+    'epiphonus',
+    'cephalicus',
+    'bistropha',
+    'tristropha',
+    'bivirga',
+    'reciting',
+  ] as const;
+
+  const allPositions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
+
+  // 1. Test every neume kind at every staff position 0..11 with marks (mora, episema, ictus, flat, natural, romanian)
+  for (const kind of allKinds) {
+    for (const pos of allPositions) {
+      const pitches = buildDefaultShapePitches(kind, pos);
+      const encoded = encodeTokenToMeinrad({
+        id: `${kind}_${pos}`,
+        kind,
+        pitches,
+        syllable: '',
+        mora: true,
+        episema: true,
+        ictus: true,
+        accidental: pos % 2 === 0 ? 'flat' : 'natural',
+        romanian: pos % 2 === 0 ? 'tenete' : 'celeriter',
+        trailingSpace: 1,
+      });
+      assertAllGlyphsExist(`${kind}@${pos}`, encoded);
+    }
+  }
+
+  // 2. Test ALL pairs (a, b) in 0..11 for 2-note neumes (podatus, clivis, quilisma, epiphonus, cephalicus)
+  for (const kind of ['podatus', 'clivis', 'quilisma', 'epiphonus', 'cephalicus'] as const) {
+    for (const a of allPositions) {
+      for (const b of allPositions) {
+        const encoded = encodeTokenToMeinrad({
+          id: `${kind}_${a}_${b}`,
+          kind,
+          pitches: [a, b],
+          syllable: '',
+          trailingSpace: 0,
+        });
+        assertAllGlyphsExist(`${kind}[${a},${b}]`, encoded);
+      }
+    }
+  }
+
+  // 3. Test wide intervals & extreme boundaries for 3-note neumes (torculus, porrectus, climacus, scandicus)
+  const wideTriplets: Array<[number, number, number]> = [
+    [0, 5, 0],
+    [0, 11, 2],
+    [2, 7, 1],
+    [10, 11, 10],
+    [11, 6, 10], // porrectus starting at pos 11 with wide drop of 5 steps
+    [9, 2, 8],   // porrectus with drop of 7 steps and rise of 6 steps
+    [6, 3, 9],   // porrectus with drop of 3 and rise of 6
+    [1, 0, 1],
+    [11, 7, 2],
+    [0, 4, 11],
+  ];
+  for (const kind of ['torculus', 'porrectus', 'climacus', 'scandicus'] as const) {
+    for (const [a, b, c] of wideTriplets) {
+      const encoded = encodeTokenToMeinrad({
+        id: `${kind}_${a}_${b}_${c}`,
+        kind,
+        pitches: [a as any, b as any, c as any],
+        syllable: '',
+        trailingSpace: 0,
+      });
+      assertAllGlyphsExist(`${kind}[${a},${b},${c}]`, encoded);
+    }
+  }
+
+  // 4. Verify Quilisma uses full 'v' staff spacer (aw=84) instead of narrow 'b' (aw=21) so notes never collide
+  const quil = encodeTokenToMeinrad({
+    id: 'q1',
+    kind: 'quilisma',
+    pitches: [5, 6],
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(quil, '\uEA95vh');
+
+  // 5. Verify wide Clivis (4th & 5th) emits connecting bars across all intermediate steps
+  const cliv5 = encodeTokenToMeinrad({
+    id: 'c5',
+    kind: 'clivis',
+    pitches: [8, 4],
+    syllable: '',
+    trailingSpace: 0,
+  });
+  assert.equal(cliv5, 'i\uEC95\uEC96\uEC97f');
+
+  // 6. Verify normalizeMultiPitchNeume respects actual pitch contour instead of inverting melody
+  assert.deepEqual(normalizeMultiPitchNeume('podatus', [6, 4]), { kind: 'clivis', pitches: [6, 4] });
+  assert.deepEqual(normalizeMultiPitchNeume('clivis', [4, 6]), { kind: 'podatus', pitches: [4, 6] });
+  assert.deepEqual(normalizeMultiPitchNeume('scandicus', [4, 6, 5]), { kind: 'torculus', pitches: [4, 6, 5] });
+  assert.deepEqual(normalizeMultiPitchNeume('torculus', [6, 4, 5]), { kind: 'porrectus', pitches: [6, 4, 5] });
+  assert.deepEqual(normalizeMultiPitchNeume('quilisma', [5, 7]), { kind: 'quilisma', pitches: [5, 7] });
+});
+

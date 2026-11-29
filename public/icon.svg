@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="rubricBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#A6262A" />
+      <stop offset="100%" stop-color="#7D1B1E" />
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed rubric crimson ground -->
+  <rect width="512" height="512" rx="96" fill="url(#rubricBg)" />
+  <!-- Subtle illuminated manuscript inner rule -->
+  <rect x="28" y="28" width="456" height="456" rx="72" fill="none" stroke="#F5EDE0" stroke-opacity="0.22" stroke-width="3" />
+
+  <!-- Four-line Gregorian staff -->
+  <g stroke="#F5EDE0" stroke-opacity="0.72" stroke-width="6" stroke-linecap="round">
+    <line x1="74" y1="176" x2="438" y2="176" />
+    <line x1="74" y1="229" x2="438" y2="229" />
+    <line x1="74" y1="283" x2="438" y2="283" />
+    <line x1="74" y1="336" x2="438" y2="336" />
+  </g>
+
+  <!-- Authentic Gregorian C4 Clef on top staff line (y=176) -->
+  <g fill="#FBF9F5">
+    <!-- Left vertical clef stem -->
+    <rect x="104" y="142" width="12" height="68" rx="3" />
+    <!-- Upper clef arm -->
+    <path d="M114 146 L146 140 L146 164 L114 166 Z" />
+    <!-- Lower clef arm -->
+    <path d="M114 186 L146 188 L146 212 L114 206 Z" />
+  </g>
+
+  <!-- Ascending Podatus (F-G) on 2nd line / 2nd space -->
+  <g fill="#FBF9F5">
+    <!-- Lower square punctum (y=283) -->
+    <rect x="204" y="263" width="44" height="36" rx="4" />
+    <!-- Right connecting stem -->
+    <rect x="238" y="226" width="10" height="64" rx="2" />
+    <!-- Upper square punctum (y=256, space above) -->
+    <rect x="204" y="218" width="44" height="36" rx="4" />
+  </g>
+
+  <!-- Clivis / Punctum descent + Solesmes Mora dot -->
+  <g fill="#FBF9F5">
+    <!-- High Punctum on 3rd line (y=229) -->
+    <rect x="292" y="211" width="46" height="36" rx="4" />
+    <!-- Horizontal episema above -->
+    <rect x="290" y="191" width="50" height="8" rx="3" />
+    <!-- Final Punctum on 2nd line (y=283) -->
+    <rect x="358" y="265" width="44" height="36" rx="4" />
+    <!-- Punctum Mora dot -->
+    <circle cx="420" cy="283" r="10" />
+  </g>
+</svg>

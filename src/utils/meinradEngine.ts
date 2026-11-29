@@ -67,8 +67,10 @@ const PUNCTUM_MAP: readonly string[] = [
   '=', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\uEA3B',
 ];
 
+// Bottom of podatus (zero-width overlays; positions 0..10 exist in meinrad-2021-05-09.ttf;
+// a podatus lower note is always <= 10 because the upper note must be strictly higher <= 11)
 const BOTTOM_MAP: readonly string[] = [
-  '+', 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '\uEA4B',
+  '+', 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':',
 ];
 
 // Top of podatus (uppercase Q-P corresponds to positions 1..10; 0 & 11 via PUA EA5)
@@ -76,23 +78,23 @@ const TOP_MAP: readonly string[] = [
   '\uEA50', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '\uEA5B',
 ];
 
-// Left virga / clivis upper note (lowercase q-p corresponds to positions 1..10)
+// Left virga / clivis upper note (lowercase q-p corresponds to positions 1..10; 0 & 11 via PUA EA6)
 const CLIVIS_LEFT_MAP: readonly string[] = [
   '\uEA60', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '\uEA6B',
 ];
 
-// Virga (right stem, digits 1-0 correspond to positions 1..10)
+// Virga (right stem, digits 1-0 correspond to positions 1..10; 11 = U+EA7B;
+// note: U+EA70 does NOT exist in meinrad-2021-05-09.ttf, so pos 0 uses valid left-virga U+EA60)
 const VIRGA_MAP: readonly string[] = [
-  '\uEA70', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\uEA7B',
+  '\uEA60', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\uEA7B',
 ];
 
-// Rhombus / Punctum inclinatum (shifted digits !-) correspond to positions 1..10)
+// Rhombus / Punctum inclinatum (shifted digits !-) correspond to positions 1..10; 0 & 11 via PUA EA8)
 const RHOMBUS_MAP: readonly string[] = [
   '\uEA80', '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '\uEA8B',
 ];
 
-// Punctum mora dots (zero-width; even positions on lines use lower dot in space above,
-// odd positions in spaces use higher dot in same space)
+// Punctum mora dots (zero-width; U+EC30..U+EC3A exist in TTF; pos 11 clamps to highest dot U+EC3A)
 const DOT_BY_PITCH: readonly string[] = [
   'n', // pos 0 (below ledger line) -> U+EC30
   'N', // pos 1 (space below L1) -> U+EC31
@@ -105,7 +107,7 @@ const DOT_BY_PITCH: readonly string[] = [
   '/', // pos 8 (L4) -> U+EC38
   '?', // pos 9 (space above L4) -> U+EC39
   '~', // pos 10 (upper ledger) -> U+EC3A
-  '\uEC3B', // pos 11
+  '\uEC3A', // pos 11 (clamped to highest valid dot in font)
 ];
 
 export function clampPos(n: number): StaffPos {
@@ -118,23 +120,22 @@ export function pua(prefixHex: number, pos: number): string {
 }
 
 export function accidentalChar(acc: AccidentalType, pos: StaffPos): string {
-  const p = Math.min(pos, 10);
-  if (acc === 'flat') return pua(0xEC0, p);
-  if (acc === 'natural') return pua(0xEC1, p);
-  return pua(0xEC2, p);
+  // Verified against meinrad-2021-05-09.ttf cmap:
+  // Flat (0xEC0x) exists for 0..9; Natural (0xEC1x) and Sharp (0xEC2x) exist for 0..10.
+  if (acc === 'flat') return pua(0xEC0, Math.min(pos, 9));
+  if (acc === 'natural') return pua(0xEC1, Math.min(pos, 10));
+  return pua(0xEC2, Math.min(pos, 10));
 }
 
 export function episemaChar(pos: StaffPos, wide = false): string {
-  // Position episema cleanly above the target pitch
-  if (wide) {
-    return pua(0xEC6, Math.min(pos + 1, 11));
-  }
-  return pua(0xEC5, Math.min(pos + 1, 13));
+  // Verified against TTF: 0xEC50..0xEC5B and 0xEC60..0xEC6B exist (0..11)
+  const idx = Math.max(0, Math.min(pos + 1, 11));
+  return wide ? pua(0xEC6, idx) : pua(0xEC5, idx);
 }
 
 export function ictusChar(pos: StaffPos): string {
-  // Position vertical episema (ictus) just below the target pitch
-  return pua(0xEC4, Math.max(0, Math.min(pos, 12)));
+  // Verified against TTF: 0xEC40..0xEC4B exist (0..11)
+  return pua(0xEC4, Math.max(0, Math.min(pos, 11)));
 }
 
 export function dotChar(pos: StaffPos): string {
@@ -145,6 +146,104 @@ export function ledgerForPos(pos: StaffPos): string {
   if (pos === 0) return LEDGER_BELOW;
   if (pos >= 10) return LEDGER_ABOVE;
   return '';
+}
+
+/**
+ * Generates boundary-safe default pitch arrays for 1-Click Shape entry across all 12 staff positions (0..11).
+ * Guarantees valid melodic intervals even on the lowest (pos 0) and highest (pos 11) staff positions.
+ */
+export function buildDefaultShapePitches(kind: NeumeKind, anchor: StaffPos): StaffPos[] {
+  const a = clampPos(anchor);
+  switch (kind) {
+    case 'podatus':
+    case 'epiphonus':
+    case 'quilisma': {
+      const low = a >= 11 ? (10 as StaffPos) : a;
+      return [low, clampPos(low + 1)];
+    }
+    case 'clivis':
+    case 'cephalicus': {
+      const high = a <= 0 ? (1 as StaffPos) : a;
+      return [high, clampPos(high - 1)];
+    }
+    case 'torculus': {
+      const base = a >= 11 ? (10 as StaffPos) : a;
+      return [base, clampPos(base + 1), base];
+    }
+    case 'porrectus': {
+      const top = a <= 0 ? (1 as StaffPos) : a;
+      return [top, clampPos(top - 1), top];
+    }
+    case 'climacus': {
+      const top = Math.max(2, a) as StaffPos;
+      return [top, clampPos(top - 1), clampPos(top - 2)];
+    }
+    case 'scandicus': {
+      const bot = Math.min(9, a) as StaffPos;
+      return [bot, clampPos(bot + 1), clampPos(bot + 2)];
+    }
+    default:
+      return [a];
+  }
+}
+
+/**
+ * Normalizes user-entered exact pitches in Multi-Pitch mode so that the engraved Meinrad neume
+ * ALWAYS matches the exact melodic contour the user clicked/played instead of silently inverting notes.
+ */
+export function normalizeMultiPitchNeume(
+  requestedKind: NeumeKind,
+  rawPitches: StaffPos[]
+): { kind: NeumeKind; pitches: StaffPos[] } {
+  const pitches = rawPitches.map(clampPos);
+  if (pitches.length === 0) return { kind: 'punctum', pitches: [5] };
+  if (pitches.length === 1) return { kind: requestedKind, pitches };
+
+  if (pitches.length === 2) {
+    const [a, b] = pitches;
+    if (a < b) {
+      if (requestedKind === 'quilisma' || requestedKind === 'epiphonus' || requestedKind === 'podatus') {
+        return { kind: requestedKind, pitches: [a, b] };
+      }
+      return { kind: 'podatus', pitches: [a, b] };
+    }
+    if (a > b) {
+      if (requestedKind === 'cephalicus' || requestedKind === 'clivis') {
+        return { kind: requestedKind, pitches: [a, b] };
+      }
+      return { kind: 'clivis', pitches: [a, b] };
+    }
+    // Unison (a === b)
+    if (requestedKind === 'bivirga') return { kind: 'bivirga', pitches: [a] };
+    return { kind: 'bistropha', pitches: [a] };
+  }
+
+  // 3+ pitches: match exact contour (arch, valley, ascending, descending)
+  const [a, b, c] = pitches;
+  if (a < b && b > c) {
+    return { kind: 'torculus', pitches: [a, b, c] };
+  }
+  if (a > b && b < c) {
+    return { kind: 'porrectus', pitches: [a, b, c] };
+  }
+  if (a < b && b < c) {
+    return { kind: 'scandicus', pitches: [a, b, c] };
+  }
+  if (a > b && b > c) {
+    return { kind: 'climacus', pitches: pitches.slice(0, 4) };
+  }
+  if (a === b && b === c) {
+    return { kind: 'tristropha', pitches: [a] };
+  }
+
+  // Mixed step + repeated note (e.g. a == b < c or a < b == c): keep requested 3-note shape or best fit
+  if (a <= b && b <= c && a < c) {
+    return { kind: 'scandicus', pitches: [a, clampPos(Math.min(c - 1, Math.max(a + 1, b))), c] };
+  }
+  if (a >= b && b >= c && a > c) {
+    return { kind: 'climacus', pitches: [a, clampPos(Math.max(c + 1, Math.min(a - 1, b))), c] };
+  }
+  return { kind: requestedKind, pitches };
 }
 
 function encodeSpacing(units: number | undefined): string {
@@ -168,8 +267,21 @@ function encodeSpacing(units: number | undefined): string {
 }
 
 /**
+ * Builds continuous vertical connecting bars (U+EC9x, 1-step segments at x=-5)
+ * spanning every intermediate pitch strictly between `fromPos` and `toPos`.
+ */
+function buildConnectingBars(lowPos: StaffPos, highPos: StaffPos): string {
+  let bars = '';
+  for (let step = lowPos + 1; step < highPos; step++) {
+    bars += pua(0xEC9, Math.min(step, 11));
+  }
+  return bars;
+}
+
+/**
  * Encodes a single high-level ChantToken into its exact Saint Meinrad TTF string.
- * Handles sidebars, ledger lines, mora dots, episema, ictus, Romanian letters, and spacing.
+ * Handles sidebars, ledger lines, mora dots, episema, ictus, Romanian letters, and spacing
+ * across all 12 staff positions (0..11) and all intervals without ever emitting missing glyphs.
  */
 export function encodeTokenToMeinrad(token: ChantToken): string {
   const trail = encodeSpacing(token.trailingSpace ?? 1);
@@ -197,7 +309,7 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
   }
   if (token.kind === 'custos') {
     const p = clampPos(token.pitches[0] ?? 5);
-    return pua(0xEAA, Math.min(p, 10)) + encodeSpacing(token.trailingSpace ?? 0);
+    return pua(0xEAA, Math.min(p, 11)) + encodeSpacing(token.trailingSpace ?? 0);
   }
 
   const pitches = token.pitches.length > 0 ? token.pitches.map(clampPos) : [5 as StaffPos];
@@ -210,8 +322,10 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
     prefix += accidentalChar(token.accidental, p0) + 'b';
   }
   if (token.romanian === 'tenete') {
-    prefix += pua(0xECA, Math.min(Math.max(...pitches) + 1, 11));
+    // Verified against TTF: 0xECA0..0xECAA exist (0..10)
+    prefix += pua(0xECA, Math.min(Math.max(...pitches) + 1, 10));
   } else if (token.romanian === 'celeriter') {
+    // Verified against TTF: 0xECB0..0xECB6 exist (0..6)
     prefix += pua(0xECB, Math.min(Math.max(...pitches) + 1, 6));
   }
 
@@ -243,76 +357,131 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
       break;
     }
     case 'quilisma': {
-      // Quilisma (zero-width U+EA9x) followed by rising resolution note if provided
-      const qPos = Math.min(p0, 10);
-      if (token.pitches.length >= 2 && p1 > p0) {
-        body = pua(0xEA9, qPos) + 'b' + ledgerForPos(p1) + PUNCTUM_MAP[p1];
+      // Quilisma (U+EA90..U+EA9A, zero-width overlay spanning x=-2..88) sits on 'v' (aw=84)
+      // so a rising resolution punctum sits cleanly adjacent without colliding.
+      const qPos = Math.min(p0, 10) as StaffPos;
+      if (token.pitches.length >= 2) {
+        const target = p1 > qPos ? p1 : clampPos(qPos + 1);
+        const interval = target - qPos;
+        const sidebar = interval >= 3 ? buildConnectingBars(qPos, target) : '';
+        body =
+          ledgerForPos(qPos) +
+          pua(0xEA9, qPos) +
+          'v' +
+          sidebar +
+          ledgerForPos(target) +
+          PUNCTUM_MAP[target];
       } else {
-        body = pua(0xEA9, qPos) + 'v';
+        body = ledgerForPos(qPos) + pua(0xEA9, qPos) + 'v';
       }
       break;
     }
     case 'oriscus': {
-      body = ledgerForPos(p0) + pua(0xEB8, p0);
+      // Verified against TTF: 0xEB80..0xEB8A exist (0..10)
+      const oPos = Math.min(p0, 10) as StaffPos;
+      body = ledgerForPos(oPos) + pua(0xEB8, oPos);
       break;
     }
     case 'apostropha': {
-      body = ledgerForPos(p0) + pua(0xEB9, p0);
+      // Verified against TTF: 0xEB90..0xEB9A exist (0..10)
+      const aPos = Math.min(p0, 10) as StaffPos;
+      body = ledgerForPos(aPos) + pua(0xEB9, aPos);
       break;
     }
     case 'reciting': {
-      body = ledgerForPos(p0) + pua(0xEAB, Math.min(p0, 10));
+      // Verified against TTF: 0xEAB0..0xEABA exist (0..10)
+      const rPos = Math.min(p0, 10) as StaffPos;
+      body = ledgerForPos(rPos) + pua(0xEAB, rPos);
       break;
     }
     case 'podatus': {
-      const low = Math.min(p0, p1) as StaffPos;
-      const high = Math.max(low + 1, Math.max(p0, p1)) as StaffPos;
-      const clampedHigh = clampPos(high);
-      const interval = clampedHigh - low;
-      // Bottom note (zero-width) + Top note + connecting sidebar for intervals >= 3 steps (4th or wider)
-      let sidebar = '';
-      if (interval >= 3) {
-        for (let step = low + 1; step < clampedHigh; step++) {
-          sidebar += pua(0xEC9, Math.min(step, 11));
-        }
+      let low = Math.min(p0, p1) as StaffPos;
+      let high = Math.max(p0, p1) as StaffPos;
+      if (low === high) {
+        low = high > 0 ? ((high - 1) as StaffPos) : (0 as StaffPos);
+        high = clampPos(low + 1);
       }
-      body = ledgerForPos(low) + ledgerForPos(clampedHigh) + BOTTOM_MAP[low] + TOP_MAP[clampedHigh] + sidebar;
+      if (low > 10) low = 10 as StaffPos;
+      const interval = high - low;
+      // Bottom note (zero-width) + Top note + connecting sidebar for intervals >= 3 steps (4th or wider)
+      const sidebar = interval >= 3 ? buildConnectingBars(low, high) : '';
+      body =
+        ledgerForPos(low) +
+        ledgerForPos(high) +
+        BOTTOM_MAP[low] +
+        TOP_MAP[high] +
+        sidebar;
       break;
     }
     case 'clivis': {
-      const high = Math.max(p0, p1) as StaffPos;
-      const low = clampPos(Math.min(high - 1, Math.min(p0, p1)));
-      const interval = high - low;
-      // Left virga on upper pitch + optional connecting left sidebar for 3rd/4th + lower punctum
-      let sidebar = '';
-      if (interval >= 2) {
-        sidebar = pua(0xEC7, Math.min(low + 2, 11));
+      let high = Math.max(p0, p1) as StaffPos;
+      let low = Math.min(p0, p1) as StaffPos;
+      if (high === low) {
+        high = low < 11 ? ((low + 1) as StaffPos) : (11 as StaffPos);
+        low = clampPos(high - 1);
       }
-      body = ledgerForPos(high) + CLIVIS_LEFT_MAP[high] + sidebar + ledgerForPos(low) + PUNCTUM_MAP[low];
+      const interval = high - low;
+      // Left virga on upper pitch + connecting sidebar (U+EC7x for 3rd, U+EC9x segments for 4th+) + lower punctum
+      let sidebar = '';
+      if (interval === 2) {
+        sidebar = pua(0xEC7, Math.min(high, 11));
+      } else if (interval >= 3) {
+        sidebar = buildConnectingBars(low, high);
+      }
+      body =
+        ledgerForPos(high) +
+        CLIVIS_LEFT_MAP[high] +
+        sidebar +
+        ledgerForPos(low) +
+        PUNCTUM_MAP[low];
       break;
     }
     case 'epiphonus': {
-      // Podatus liquescent: U+EB5x (zero-width) + top diminished U+EB4x
-      const low = Math.min(p0, p1) as StaffPos;
-      const high = clampPos(Math.max(low + 1, Math.max(p0, p1)));
-      body = pua(0xEB5, low) + pua(0xEB4, Math.max(1, Math.min(high, 11)));
+      // Podatus liquescent: U+EB5x (0..10, zero-width) + top diminished U+EB4x (1..11, aw=84)
+      let low = Math.min(p0, p1) as StaffPos;
+      let high = Math.max(p0, p1) as StaffPos;
+      if (low === high) {
+        low = high > 0 ? ((high - 1) as StaffPos) : (0 as StaffPos);
+        high = clampPos(low + 1);
+      }
+      if (low > 10) low = 10 as StaffPos;
+      high = Math.max(1, Math.min(high, 11)) as StaffPos;
+      const sidebar = high - low >= 3 ? buildConnectingBars(low, high) : '';
+      body =
+        ledgerForPos(low) +
+        ledgerForPos(high) +
+        pua(0xEB5, low) +
+        pua(0xEB4, high) +
+        sidebar;
       break;
     }
     case 'cephalicus': {
-      // Clivis liquescent: U+EB6x (zero-width) + clivis diminished U+EB7x
-      const high = Math.max(p0, p1) as StaffPos;
-      const low = clampPos(Math.min(high - 1, Math.min(p0, p1)));
-      body = pua(0xEB6, high) + pua(0xEB7, low) + 'v';
+      // Clivis liquescent: U+EB6x (0..11, zero-width) + diminished lower curve U+EB7x (0..10, zero-width) + staff 'v'
+      let high = Math.max(p0, p1) as StaffPos;
+      let low = Math.min(p0, p1) as StaffPos;
+      if (high === low) {
+        high = low < 11 ? ((low + 1) as StaffPos) : (11 as StaffPos);
+        low = clampPos(high - 1);
+      }
+      low = Math.min(low, 10) as StaffPos;
+      body =
+        ledgerForPos(high) +
+        ledgerForPos(low) +
+        pua(0xEB6, high) +
+        pua(0xEB7, low) +
+        'v';
       break;
     }
     case 'bistropha': {
-      const a = pua(0xEB9, p0);
-      body = ledgerForPos(p0) + a + 'b' + a;
+      const aPos = Math.min(p0, 10) as StaffPos;
+      const a = pua(0xEB9, aPos);
+      body = ledgerForPos(aPos) + a + 'b' + a;
       break;
     }
     case 'tristropha': {
-      const a = pua(0xEB9, p0);
-      body = ledgerForPos(p0) + a + 'b' + a + 'b' + a;
+      const aPos = Math.min(p0, 10) as StaffPos;
+      const a = pua(0xEB9, aPos);
+      body = ledgerForPos(aPos) + a + 'b' + a + 'b' + a;
       break;
     }
     case 'bivirga': {
@@ -321,48 +490,79 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
       break;
     }
     case 'torculus': {
-      // Low - High - Low: punctum + clivis-left + optional sidebar + punctum
-      const start = p0;
+      // Low - High - Low: punctum + optional rise bar + clivis-left + optional drop bar + punctum
+      const start = Math.min(p0, 10) as StaffPos;
       const peak = clampPos(Math.max(p1, start + 1));
-      const end = p2;
+      const end = (p2 < peak ? p2 : clampPos(peak - 1)) as StaffPos;
+      const rise = peak - start;
       const drop = peak - end;
-      const sidebar = drop >= 2 ? pua(0xEC7, Math.min(end + 2, 11)) : '';
+      const riseBar = rise >= 3 ? buildConnectingBars(start, peak) : '';
+      let dropBar = '';
+      if (drop === 2) {
+        dropBar = pua(0xEC7, Math.min(peak, 11));
+      } else if (drop >= 3) {
+        dropBar = buildConnectingBars(end, peak);
+      }
       body =
         ledgerForPos(start) +
         PUNCTUM_MAP[start] +
+        riseBar +
         ledgerForPos(peak) +
         CLIVIS_LEFT_MAP[peak] +
-        sidebar +
+        dropBar +
         ledgerForPos(end) +
         PUNCTUM_MAP[end];
       break;
     }
     case 'porrectus': {
-      // High - Low - High: left sidebar + porrectus curve/straight + top note
-      const start = p0;
-      const dip = clampPos(Math.min(p1, Math.max(0, start - 1)));
+      // High - Low - High: authentic porrectus stroke (drop 1..3, start 1..10)
+      // or exact composite High-Low-High for drops >= 4 or start === 11.
+      const start = Math.max(1, p0) as StaffPos;
+      const dip = clampPos(Math.min(p1, start - 1));
       const end = clampPos(Math.max(p2, dip + 1));
-      const drop = Math.max(1, Math.min(3, start - dip));
+      const drop = start - dip;
       const rise = end - dip;
-      const isStraight = token.porrectusStyle === 'straight' || rise >= 2;
 
-      // Select authentic Meinrad porrectus PUA block:
-      // 2nd (drop 1): EAD (curved) / EAE (straight)
-      // 3rd (drop 2): EAF (curved) / EB0 (straight)
-      // 4th (drop 3): EB1 (curved) / EB2 (straight)
-      let block = 0xEAD;
-      if (drop === 1) block = isStraight ? 0xEAE : 0xEAD;
-      else if (drop === 2) block = isStraight ? 0xEB0 : 0xEAF;
-      else block = isStraight ? 0xEB2 : 0xEB1;
+      if (drop <= 3 && start <= 10) {
+        const isStraight = token.porrectusStyle === 'straight' || rise >= 2;
+        // 2nd (drop 1): EAD (curved) / EAE (straight) — valid 0..10
+        // 3rd (drop 2): EAF (curved) / EB0 (straight) — valid 1..10
+        // 4th (drop 3): EB1 (curved) / EB2 (straight) — valid 2..10
+        let block = 0xEAD;
+        if (drop === 1) block = isStraight ? 0xEAE : 0xEAD;
+        else if (drop === 2) block = isStraight ? 0xEB0 : 0xEAF;
+        else block = isStraight ? 0xEB2 : 0xEB1;
 
-      const leftBar = pua(0xEC7, Math.min(start, 11));
-      const porrPos = Math.max(drop - 1, Math.min(10, start));
-      const finalTop = rise >= 2 ? pua(0xEB3, Math.max(1, Math.min(end, 11))) : TOP_MAP[end];
-      body = leftBar + pua(block, porrPos) + finalTop;
+        const leftBar = pua(0xEC7, start);
+        const porrPos = Math.max(drop - 1, Math.min(10, start));
+        const finalTop = rise >= 2 ? pua(0xEB3, Math.max(1, Math.min(end, 11))) : TOP_MAP[end];
+        const riseBar = rise >= 3 ? buildConnectingBars(dip, end) : '';
+        body =
+          ledgerForPos(start) +
+          ledgerForPos(dip) +
+          leftBar +
+          pua(block, porrPos) +
+          ledgerForPos(end) +
+          finalTop +
+          riseBar;
+      } else {
+        // Wide porrectus (5th+ drop or top-space start=11): exact composite clivis-to-podatus
+        const dropBar = buildConnectingBars(dip, start);
+        const riseBar = rise >= 3 ? buildConnectingBars(dip, end) : '';
+        body =
+          ledgerForPos(start) +
+          CLIVIS_LEFT_MAP[start] +
+          dropBar +
+          ledgerForPos(dip) +
+          ledgerForPos(end) +
+          BOTTOM_MAP[Math.min(dip, 10)] +
+          TOP_MAP[end] +
+          riseBar;
+      }
       break;
     }
     case 'climacus': {
-      // Virga followed by descending puncta inclinata (rhombi)
+      // Virga followed by 2 or 3 descending puncta inclinata (rhombi)
       const start = p0;
       const second = clampPos(p1 < start ? p1 : Math.max(0, start - 1));
       const third = clampPos(p2 < second ? p2 : Math.max(0, second - 1));
@@ -370,37 +570,37 @@ export function encodeTokenToMeinrad(token: ChantToken): string {
         ledgerForPos(start) +
         VIRGA_MAP[start] +
         'z' +
+        ledgerForPos(second) +
         RHOMBUS_MAP[second] +
         'b' +
+        ledgerForPos(third) +
         RHOMBUS_MAP[third];
       if (pitches.length >= 4) {
-        body += 'b' + RHOMBUS_MAP[pitches[3]];
+        const fourth = clampPos(pitches[3]);
+        body += 'b' + ledgerForPos(fourth) + RHOMBUS_MAP[fourth];
       }
       break;
     }
     case 'scandicus': {
-      // Ascending 3 notes: punctum + podatus
-      const n1 = p0;
-      const n2 = clampPos(Math.max(n1 + 1, p1));
+      // Ascending 3 notes: punctum + podatus (boundary-safe across 0..11)
+      const n1 = Math.min(p0, 9) as StaffPos;
+      const n2 = Math.min(Math.max(n1 + 1, p1), 10) as StaffPos;
       const n3 = clampPos(Math.max(n2 + 1, p2));
       const interval = n3 - n2;
-      let sidebar = '';
-      if (interval >= 3) {
-        for (let step = n2 + 1; step < n3; step++) {
-          sidebar += pua(0xEC9, Math.min(step, 11));
-        }
-      }
+      const sidebar = interval >= 3 ? buildConnectingBars(n2, n3) : '';
       body =
         ledgerForPos(n1) +
         PUNCTUM_MAP[n1] +
         'b' +
+        ledgerForPos(n2) +
+        ledgerForPos(n3) +
         BOTTOM_MAP[n2] +
         TOP_MAP[n3] +
         sidebar;
       break;
     }
     default: {
-      body = PUNCTUM_MAP[p0];
+      body = ledgerForPos(p0) + PUNCTUM_MAP[p0];
     }
   }
 

@@ -122,6 +122,22 @@ export function GuideView() {
           </div>
         </div>
       </section>
+
+      <section className="space-y-3 border-t border-[#E2DBD0] pt-8">
+        <h2 className="font-serif text-2xl font-semibold text-[#1C1917]">
+          05. Installing on Android, iPhone, or Desktop (Offline App)
+        </h2>
+        <p className="text-sm leading-relaxed text-[#57534E]">
+          Cantus Sancti Meinradi is a compliant Progressive Web App (PWA). Open the app&apos;s URL
+          directly in <strong className="font-semibold text-[#1C1917]">Chrome on Android</strong>{' '}
+          (or Safari on iOS / Chrome on desktop) and click{' '}
+          <strong className="font-semibold text-[#1C1917]">Install App</strong> in the top bar—or
+          use Chrome&apos;s <strong className="font-semibold text-[#1C1917]">⋮ → Install app</strong>{' '}
+          menu—to place it on your home screen. Installed mode runs full-screen and caches the Saint
+          Meinrad TrueType font offline, while the browser web version always remains available as a
+          fallback.
+        </p>
+      </section>
     </div>
   );
 }

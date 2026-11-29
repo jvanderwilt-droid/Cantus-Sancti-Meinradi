@@ -1,4 +1,5 @@
 import type { AppSection } from '../types/chant';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   activeSection: AppSection;
@@ -23,10 +24,10 @@ export function TopBar({ activeSection, onSelectSection, onOpenExport }: TopBarP
           onClick={() => onSelectSection('engraver')}
           className="flex flex-col items-start py-2.5 text-left shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9B2226]"
         >
-          <span className="font-serif text-xl sm:text-2xl font-semibold leading-tight tracking-tight text-[#1C1917] whitespace-nowrap">
+          <span className="font-serif text-lg sm:text-2xl font-semibold leading-tight tracking-tight text-[#1C1917] whitespace-nowrap">
             Cantus Sancti Meinradi
           </span>
-          <span className="text-[11px] font-medium tracking-wide text-[#78716C] leading-none whitespace-nowrap">
+          <span className="text-[10px] sm:text-[11px] font-medium tracking-wide text-[#78716C] leading-none whitespace-nowrap">
             St. Meinrad&apos;s Chant
           </span>
         </button>
@@ -62,12 +63,13 @@ export function TopBar({ activeSection, onSelectSection, onOpenExport }: TopBarP
           })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
-        <div className="shrink-0 py-2.5">
+        {/* Zone 3: Install & Primary Export Actions */}
+        <div className="flex shrink-0 items-center gap-2 py-2.5">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={onOpenExport}
-            className="rounded-md bg-[#9B2226] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#7D1B1E] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9B2226]"
+            className="rounded-md bg-[#9B2226] px-3.5 sm:px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#7D1B1E] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#9B2226]"
           >
             Export
           </button>

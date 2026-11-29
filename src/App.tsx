@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Activity,
+  Bluetooth,
   BookOpen,
   CloudUpload,
   Keyboard,
   Play,
   Plus,
   Redo2,
+  RefreshCw,
   SlidersHorizontal,
   Square,
   Undo2,
@@ -38,10 +40,12 @@ import {
   createDefaultPsalmToneForPiece,
 } from './data/psalmTones';
 import {
+  buildDefaultShapePitches,
   clampPos,
   createLineId,
   createTokenId,
   midiToStaffPos,
+  normalizeMultiPitchNeume,
   staffPosToMidi,
 } from './utils/meinradEngine';
 import { chantAudio } from './utils/audioSynth';
@@ -57,11 +61,26 @@ import {
   type TimedMidiNote,
 } from './utils/midiSequenceEngine';
 import {
+  connectBleMidi,
   connectMidiInputs,
+  isBleMidiSupported,
   isWebMidiSupported,
+  type MidiConnectionHandle,
   type MidiDeviceInfo,
+  type MidiNoteEvent,
   type MidiStatus,
 } from './utils/midiInput';
+import {
+  backspaceAtCursor,
+  clampCursor,
+  deleteAtCursor,
+  insertTokenAtCursor,
+  moveCursorHorizontal,
+  moveCursorToLineEdge,
+  placeCursorAtGap,
+  selectTokenAt,
+  type EditorCursor,
+} from './utils/editorCursor';
 import {
   clearAccessToken,
   getAccessToken,
@@ -102,6 +121,7 @@ import { ExportModal } from './components/ExportModal';
 import { DriveSaveModal } from './components/DriveSaveModal';
 import { DriveConfirmModal, type DriveConfirmRequest } from './components/DriveConfirmModal';
 import { NeumeReferencePopup } from './components/NeumeReferencePopup';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const STAFF_CLEFS: { id: ClefType; label: string }[] = [
   { id: 'C4', label: 'C4' },
@@ -139,28 +159,6 @@ const QWERTY_PITCH_MAP: Record<string, StaffPos> = {
   ';': 10,
 };
 
-function buildDefaultShapePitches(kind: NeumeKind, anchor: StaffPos): StaffPos[] {
-  switch (kind) {
-    case 'podatus':
-    case 'epiphonus':
-    case 'quilisma':
-      return [anchor, clampPos(anchor + 1)];
-    case 'clivis':
-    case 'cephalicus':
-      return [anchor, clampPos(anchor - 1)];
-    case 'torculus':
-      return [anchor, clampPos(anchor + 1), anchor];
-    case 'porrectus':
-      return [anchor, clampPos(anchor - 1), anchor];
-    case 'climacus':
-      return [anchor, clampPos(anchor - 1), clampPos(anchor - 2)];
-    case 'scandicus':
-      return [anchor, clampPos(anchor + 1), clampPos(anchor + 2)];
-    default:
-      return [anchor];
-  }
-}
-
 export default function App() {
   const [pieces, setPieces] = useState<ChantPiece[]>(() => loadArchive());
   const [activePieceId, setActivePieceId] = useState<string>(() => loadArchive()[0]?.id ?? '');
@@ -173,9 +171,17 @@ export default function App() {
   // Font readiness via CSS Font Loading API
   const fontState = useMeinradFontLoader();
 
-  // Selection & Engraving state
+  // Selection, Insertion Caret & Engraving state
   const [activeLineIndex, setActiveLineIndex] = useState(0);
-  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
+  const [cursorIndex, setCursorIndex] = useState<number>(() => {
+    const initial = loadArchive()[0];
+    return initial?.lines[0]?.tokens.length ?? 0;
+  });
+  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(() => {
+    const initial = loadArchive()[0];
+    const toks = initial?.lines[0]?.tokens ?? [];
+    return toks[toks.length - 1]?.id ?? null;
+  });
   const [activeNeume, setActiveNeume] = useState<NeumeKind>('punctum');
   const [entryStyle, setEntryStyle] = useState<'multi' | 'auto' | 'smart-midi'>('auto');
   const [pendingPitches, setPendingPitches] = useState<StaffPos[]>([]);
@@ -201,16 +207,22 @@ export default function App() {
   const [tempoBpm, setTempoBpm] = useState(108);
   const [playingTokenId, setPlayingTokenId] = useState<string | null>(null);
 
-  // Web MIDI & Smart MIDI Flow sequence state
-  const [midiStatus, setMidiStatus] = useState<MidiStatus>('idle');
-  const [midiDevices, setMidiDevices] = useState<MidiDeviceInfo[]>([]);
+  // USB Web MIDI + Bluetooth LE MIDI & Smart MIDI Flow sequence state
+  const [usbMidiStatus, setUsbMidiStatus] = useState<MidiStatus>('idle');
+  const [usbMidiDevices, setUsbMidiDevices] = useState<MidiDeviceInfo[]>([]);
+  const [selectedMidiDeviceId, setSelectedMidiDeviceId] = useState<string | 'all'>('all');
+  const [bleMidiStatus, setBleMidiStatus] = useState<MidiStatus>('idle');
+  const [bleMidiDevice, setBleMidiDevice] = useState<MidiDeviceInfo | null>(null);
+  const [midiErrorNotice, setMidiErrorNotice] = useState<string | null>(null);
   const [midiTranspose, setMidiTranspose] = useState(0);
   const [lastMidiPitch, setLastMidiPitch] = useState<{
     pos: StaffPos;
     pitchName: string;
     midi: number;
+    channel?: number;
   } | null>(null);
-  const midiCleanupRef = useRef<(() => void) | null>(null);
+  const usbMidiHandleRef = useRef<MidiConnectionHandle | null>(null);
+  const bleMidiCleanupRef = useRef<(() => void) | null>(null);
   const smartClusterRef = useRef<TimedMidiNote[]>([]);
   const smartFlushTimerRef = useRef<number | null>(null);
   const lastMidiTimeRef = useRef<number | null>(null);
@@ -305,11 +317,32 @@ export default function App() {
   }, [pieces]);
 
   const activePiece = pieces.find((p) => p.id === activePieceId) ?? pieces[0];
-  const safeLineIdx = Math.min(activeLineIndex, Math.max(0, activePiece.lines.length - 1));
+  const safeCursor = clampCursor(activePiece.lines, {
+    lineIndex: activeLineIndex,
+    cursorIndex,
+    selectedTokenId,
+  });
+  const safeLineIdx = safeCursor.lineIndex;
+  const safeCursorIdx = safeCursor.cursorIndex;
   const activeLine = activePiece.lines[safeLineIdx];
 
-  const selectedTokenIndex = activeLine.tokens.findIndex((t) => t.id === selectedTokenId);
+  const selectedTokenIndex = activeLine.tokens.findIndex(
+    (t) => t.id === safeCursor.selectedTokenId
+  );
   const selectedToken = selectedTokenIndex >= 0 ? activeLine.tokens[selectedTokenIndex] : null;
+
+  // Synchronous ref mirror of cursor so rapid MIDI bursts / double-inserts never use stale closures
+  const cursorRef = useRef<EditorCursor>(safeCursor);
+  cursorRef.current = safeCursor;
+  const activePieceRef = useRef<ChantPiece>(activePiece);
+  activePieceRef.current = activePiece;
+
+  const applyCursor = useCallback((next: EditorCursor) => {
+    cursorRef.current = next;
+    setActiveLineIndex(next.lineIndex);
+    setCursorIndex(next.cursorIndex);
+    setSelectedTokenId(next.selectedTokenId);
+  }, []);
 
   // Update active piece with undo snapshot
   const commitPieceUpdate = useCallback(
@@ -337,9 +370,11 @@ export default function App() {
       const previous = prevUndo[prevUndo.length - 1];
       setRedoStack((r) => [...r, activePiece]);
       setPieces((all) => all.map((p) => (p.id === activePiece.id ? previous : p)));
+      const clamped = clampCursor(previous.lines, cursorRef.current);
+      applyCursor(clamped);
       return prevUndo.slice(0, -1);
     });
-  }, [activePiece]);
+  }, [activePiece, applyCursor]);
 
   const handleRedo = useCallback(() => {
     setRedoStack((prevRedo) => {
@@ -347,29 +382,32 @@ export default function App() {
       const nextPiece = prevRedo[prevRedo.length - 1];
       setUndoStack((u) => [...u, activePiece]);
       setPieces((all) => all.map((p) => (p.id === activePiece.id ? nextPiece : p)));
+      const clamped = clampCursor(nextPiece.lines, cursorRef.current);
+      applyCursor(clamped);
       return prevRedo.slice(0, -1);
     });
-  }, [activePiece]);
+  }, [activePiece, applyCursor]);
 
   const insertTokenIntoActiveLine = useCallback(
     (newToken: ChantToken) => {
+      const currentCursor = cursorRef.current;
+      // Compute next cursor position immediately and mirror into ref so consecutive calls in the same tick stay ordered
+      const predictedNext: EditorCursor = {
+        lineIndex: currentCursor.lineIndex,
+        cursorIndex: currentCursor.cursorIndex + 1,
+        selectedTokenId: newToken.id,
+      };
+      cursorRef.current = predictedNext;
+
       commitPieceUpdate((curr) => {
-        const lines = curr.lines.map((line, i) => {
-          if (i !== safeLineIdx) return line;
-          const selIdx = line.tokens.findIndex((t) => t.id === selectedTokenId);
-          const nextTokens = [...line.tokens];
-          if (selIdx >= 0) {
-            nextTokens.splice(selIdx + 1, 0, newToken);
-          } else {
-            nextTokens.push(newToken);
-          }
-          return { ...line, tokens: nextTokens };
-        });
-        return { ...curr, lines };
+        const res = insertTokenAtCursor(curr.lines, currentCursor, newToken);
+        return { ...curr, lines: res.lines };
       });
-      setSelectedTokenId(newToken.id);
+      setActiveLineIndex(predictedNext.lineIndex);
+      setCursorIndex(predictedNext.cursorIndex);
+      setSelectedTokenId(predictedNext.selectedTokenId);
     },
-    [commitPieceUpdate, safeLineIdx, selectedTokenId]
+    [commitPieceUpdate]
   );
 
   // Flush buffered Smart MIDI notes into a single classified Solesmes neume token
@@ -383,7 +421,8 @@ export default function App() {
     smartClusterRef.current = [];
     setPendingPitches([]);
 
-    const token = classifyMidiClusterToToken(batch, activeLine.clef, midiTranspose);
+    const line = activePieceRef.current.lines[cursorRef.current.lineIndex] ?? activePieceRef.current.lines[0];
+    const token = classifyMidiClusterToToken(batch, line.clef, midiTranspose);
     if (!token) return;
 
     const decorated: ChantToken = {
@@ -395,19 +434,23 @@ export default function App() {
     };
     insertTokenIntoActiveLine(decorated);
     setModifiers({ mora: false, episema: false, ictus: false, accidental: null });
-  }, [activeLine.clef, insertTokenIntoActiveLine, midiTranspose, modifiers]);
+  }, [insertTokenIntoActiveLine, midiTranspose, modifiers]);
 
   // Queue a timed MIDI pitch in Smart MIDI Flow mode (auto-detects breath pauses + neume shapes)
   const enqueueSmartMidiNote = useCallback(
     (midi: number) => {
       const now = performance.now();
+      const line = activePieceRef.current.lines[cursorRef.current.lineIndex] ?? activePieceRef.current.lines[0];
 
       // If starting a fresh neume after a musical pause, insert a breathing mark automatically
       if (smartClusterRef.current.length === 0 && lastMidiTimeRef.current !== null) {
         const gapMs = now - lastMidiTimeRef.current;
         const autoDiv = detectBreathDivisionForGap(gapMs, DEFAULT_MIDI_CONFIG);
-        const lastTok = activeLine.tokens[activeLine.tokens.length - 1];
-        if (autoDiv && lastTok && lastTok.kind !== 'division') {
+        const tokenBeforeCaret =
+          cursorRef.current.cursorIndex > 0
+            ? line.tokens[cursorRef.current.cursorIndex - 1]
+            : undefined;
+        if (autoDiv && tokenBeforeCaret && tokenBeforeCaret.kind !== 'division') {
           insertTokenIntoActiveLine({
             id: createTokenId(),
             kind: 'division',
@@ -420,9 +463,11 @@ export default function App() {
       }
 
       lastMidiTimeRef.current = now;
-      const mapped = midiToStaffPos(midi, activeLine.clef, midiTranspose);
+      const mapped = midiToStaffPos(midi, line.clef, midiTranspose);
       smartClusterRef.current = [...smartClusterRef.current, { midi, timestampMs: now }];
-      setPendingPitches(smartClusterRef.current.map((n) => midiToStaffPos(n.midi, activeLine.clef, midiTranspose).pos));
+      setPendingPitches(
+        smartClusterRef.current.map((n) => midiToStaffPos(n.midi, line.clef, midiTranspose).pos)
+      );
 
       if (smartFlushTimerRef.current !== null) {
         window.clearTimeout(smartFlushTimerRef.current);
@@ -438,22 +483,21 @@ export default function App() {
 
       return mapped;
     },
-    [activeLine.clef, activeLine.tokens, flushSmartMidiCluster, insertTokenIntoActiveLine, midiTranspose]
+    [flushSmartMidiCluster, insertTokenIntoActiveLine, midiTranspose]
   );
 
-  // Core pitch entry handler (used by click-on-staff rail, QWERTY mode, and live Web MIDI!)
+  // Core pitch entry handler (used by click-on-staff rail, QWERTY mode, and USB/Bluetooth MIDI)
   const handlePitchInput = useCallback(
     (pos: StaffPos, explicitAccidental?: AccidentalType, rawMidiOverride?: number) => {
       const accToUse = explicitAccidental ?? modifiers.accidental ?? undefined;
-      // Play soft monastic preview tone
-      const midiNote =
-        rawMidiOverride ??
-        staffPosToMidi(pos, activeLine.clef, Boolean(activeLine.bFlatKey), accToUse);
-      chantAudio.playMidiNote(midiNote, 0.34);
+      const line = activePieceRef.current.lines[cursorRef.current.lineIndex] ?? activePieceRef.current.lines[0];
+      // Play soft monastic preview tone at the mapped (transposed) pitch
+      const mappedMidi = staffPosToMidi(pos, line.clef, Boolean(line.bFlatKey), accToUse);
+      chantAudio.playMidiNote(mappedMidi, 0.34);
 
       // Smart MIDI Flow mode groups legato notes by melodic interval & inserts breathing marks on pauses
       if (entryStyle === 'smart-midi') {
-        enqueueSmartMidiNote(midiNote);
+        enqueueSmartMidiNote(rawMidiOverride ?? mappedMidi);
         return;
       }
 
@@ -485,10 +529,11 @@ export default function App() {
         return;
       }
 
+      const normalized = normalizeMultiPitchNeume(activeNeume, nextBuffer);
       const token: ChantToken = {
         id: createTokenId(),
-        kind: activeNeume,
-        pitches: nextBuffer,
+        kind: normalized.kind,
+        pitches: normalized.pitches,
         syllable: '',
         mora: modifiers.mora || undefined,
         episema: modifiers.episema || undefined,
@@ -501,8 +546,6 @@ export default function App() {
       setModifiers({ mora: false, episema: false, ictus: false, accidental: null });
     },
     [
-      activeLine.bFlatKey,
-      activeLine.clef,
       activeNeume,
       enqueueSmartMidiNote,
       entryStyle,
@@ -512,7 +555,7 @@ export default function App() {
     ]
   );
 
-  // Keep a ref to latest pitch input handler for stable Web MIDI subscription
+  // Stable refs for live USB & Bluetooth MIDI note callbacks
   const pitchInputRef = useRef(handlePitchInput);
   pitchInputRef.current = handlePitchInput;
   const clefRef = useRef(activeLine.clef);
@@ -520,53 +563,297 @@ export default function App() {
   const transposeRef = useRef(midiTranspose);
   transposeRef.current = midiTranspose;
 
-  const handleToggleMidi = async () => {
-    if (midiCleanupRef.current) {
-      midiCleanupRef.current();
-      midiCleanupRef.current = null;
-      setMidiStatus('idle');
-      setMidiDevices([]);
+  const handleIncomingMidiNote = useCallback((evt: MidiNoteEvent) => {
+    const mapped = midiToStaffPos(evt.note, clefRef.current, transposeRef.current);
+    setLastMidiPitch({
+      pos: mapped.pos,
+      pitchName: mapped.pitchName,
+      midi: evt.note,
+      channel: evt.channel,
+    });
+    pitchInputRef.current(mapped.pos, mapped.accidental, evt.note);
+    window.setTimeout(() => {
+      setLastMidiPitch((curr) => (curr?.midi === evt.note ? null : curr));
+    }, 550);
+  }, []);
+
+  const handleToggleUsbMidi = async () => {
+    if (usbMidiHandleRef.current) {
+      usbMidiHandleRef.current.disconnect();
+      usbMidiHandleRef.current = null;
+      setUsbMidiStatus('idle');
+      setUsbMidiDevices([]);
+      setSelectedMidiDeviceId('all');
+      setMidiErrorNotice(null);
       return;
     }
 
-    const cleanup = await connectMidiInputs(
-      (evt) => {
-        const mapped = midiToStaffPos(evt.note, clefRef.current, transposeRef.current);
-        setLastMidiPitch({ pos: mapped.pos, pitchName: mapped.pitchName, midi: evt.note });
-        pitchInputRef.current(mapped.pos, mapped.accidental, evt.note);
-        window.setTimeout(() => {
-          setLastMidiPitch((curr) => (curr?.midi === evt.note ? null : curr));
-        }, 450);
+    setMidiErrorNotice(null);
+    const handle = await connectMidiInputs(
+      handleIncomingMidiNote,
+      (devices, status, errorMessage) => {
+        setUsbMidiDevices(devices);
+        setUsbMidiStatus(status);
+        setMidiErrorNotice(errorMessage ?? null);
       },
-      (devices, status) => {
-        setMidiDevices(devices);
-        setMidiStatus(status);
+      { selectedDeviceId: selectedMidiDeviceId }
+    );
+    usbMidiHandleRef.current = handle;
+  };
+
+  const handleRescanUsbMidi = async () => {
+    if (!usbMidiHandleRef.current) {
+      await handleToggleUsbMidi();
+      return;
+    }
+    setMidiErrorNotice(null);
+    await usbMidiHandleRef.current.rescan();
+  };
+
+  const handleSelectUsbMidiDevice = (deviceId: string | 'all') => {
+    setSelectedMidiDeviceId(deviceId);
+    usbMidiHandleRef.current?.setSelectedDeviceId(deviceId);
+  };
+
+  const handleToggleBleMidi = async () => {
+    if (bleMidiCleanupRef.current) {
+      bleMidiCleanupRef.current();
+      bleMidiCleanupRef.current = null;
+      setBleMidiStatus('idle');
+      setBleMidiDevice(null);
+      setMidiErrorNotice(null);
+      return;
+    }
+
+    setMidiErrorNotice(null);
+    const cleanup = await connectBleMidi(
+      handleIncomingMidiNote,
+      (device, status, errorMessage) => {
+        setBleMidiDevice(device);
+        setBleMidiStatus(status);
+        if (errorMessage) {
+          setMidiErrorNotice(errorMessage);
+        } else if (status === 'connected') {
+          setMidiErrorNotice(null);
+        }
       }
     );
-    midiCleanupRef.current = cleanup;
+    bleMidiCleanupRef.current = cleanup;
   };
 
   useEffect(() => {
     return () => {
-      if (midiCleanupRef.current) midiCleanupRef.current();
+      usbMidiHandleRef.current?.disconnect();
+      bleMidiCleanupRef.current?.();
       if (smartFlushTimerRef.current !== null) window.clearTimeout(smartFlushTimerRef.current);
       chantAudio.stopAll();
     };
   }, []);
 
-  // Optional direct Meinrad QWERTY keyboard mode (when not typing in form fields)
+  // Cursor movement, Backspace, Forward Delete, and per-note / whole-neume pitch nudging
+  const handleMoveCursor = useCallback(
+    (direction: -1 | 1) => {
+      setPendingPitches([]);
+      const next = moveCursorHorizontal(activePieceRef.current.lines, cursorRef.current, direction);
+      applyCursor(next);
+    },
+    [applyCursor]
+  );
+
+  const handleJumpCursorEdge = useCallback(
+    (edge: 'start' | 'end') => {
+      setPendingPitches([]);
+      const next = moveCursorToLineEdge(activePieceRef.current.lines, cursorRef.current, edge);
+      applyCursor(next);
+    },
+    [applyCursor]
+  );
+
+  const handlePlaceCursor = useCallback(
+    (lineIdx: number, gapIndex: number) => {
+      setPendingPitches([]);
+      const next = placeCursorAtGap(activePieceRef.current.lines, lineIdx, gapIndex);
+      applyCursor(next);
+    },
+    [applyCursor]
+  );
+
+  const handleBackspace = useCallback(() => {
+    if (pendingPitches.length > 0) {
+      setPendingPitches((prev) => prev.slice(0, -1));
+      return;
+    }
+    const currentCursor = cursorRef.current;
+    const res = backspaceAtCursor(activePieceRef.current.lines, currentCursor);
+    if (!res.deleted) return;
+    applyCursor(res.cursor);
+    commitPieceUpdate((curr) => {
+      const updated = backspaceAtCursor(curr.lines, currentCursor);
+      return { ...curr, lines: updated.lines };
+    });
+  }, [applyCursor, commitPieceUpdate, pendingPitches.length]);
+
+  const handleDeleteForward = useCallback(() => {
+    if (pendingPitches.length > 0) {
+      setPendingPitches([]);
+      return;
+    }
+    const currentCursor = cursorRef.current;
+    const res = deleteAtCursor(activePieceRef.current.lines, currentCursor);
+    if (!res.deleted) return;
+    applyCursor(res.cursor);
+    commitPieceUpdate((curr) => {
+      const updated = deleteAtCursor(curr.lines, currentCursor);
+      return { ...curr, lines: updated.lines };
+    });
+  }, [applyCursor, commitPieceUpdate, pendingPitches.length]);
+
+  const handleUpdateSelectedToken = useCallback(
+    (patch: Partial<ChantToken>) => {
+      const cur = cursorRef.current;
+      if (!cur.selectedTokenId) return;
+      const targetId = cur.selectedTokenId;
+      const targetLine = cur.lineIndex;
+      commitPieceUpdate((curr) => ({
+        ...curr,
+        lines: curr.lines.map((line, i) =>
+          i !== targetLine
+            ? line
+            : {
+                ...line,
+                tokens: line.tokens.map((t) => (t.id === targetId ? { ...t, ...patch } : t)),
+              }
+        ),
+      }));
+    },
+    [commitPieceUpdate]
+  );
+
+  const handleNudgeSelectedPitch = useCallback(
+    (delta: number, noteIndex?: number) => {
+      const cur = cursorRef.current;
+      const line = activePieceRef.current.lines[cur.lineIndex];
+      const tok = line?.tokens.find((t) => t.id === cur.selectedTokenId);
+      if (!tok || tok.pitches.length === 0) return;
+
+      const nudged =
+        noteIndex !== undefined
+          ? tok.pitches.map((p, idx) => (idx === noteIndex ? clampPos(p + delta) : p))
+          : tok.pitches.map((p) => clampPos(p + delta));
+      handleUpdateSelectedToken({ pitches: nudged });
+      const auditionPitch = noteIndex !== undefined ? nudged[noteIndex] ?? nudged[0] : nudged[0];
+      const previewMidi = staffPosToMidi(auditionPitch, line.clef, Boolean(line.bFlatKey), tok.accidental);
+      chantAudio.playMidiNote(previewMidi, 0.25);
+    },
+    [handleUpdateSelectedToken]
+  );
+
+  // Global Engraver keyboard navigation & editing (ArrowLeft, ArrowRight, Backspace, Delete, Home, End, ArrowUp/Down, Undo/Redo, plus optional QWERTY Pitch Mode)
   useEffect(() => {
-    if (!qwertyPitchMode || section !== 'engraver') return;
+    if (section !== 'engraver') return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (
+      const isTextInput =
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
-      ) {
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (isTextInput) return;
+      if (exportOpen || driveSaveModal.open || driveConfirm !== null) return;
+
+      // Undo / Redo shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y)
+      if (e.metaKey || e.ctrlKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleRedo();
+          } else {
+            handleUndo();
+          }
+          return;
+        }
+        if (lower === 'y') {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.altKey) return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleMoveCursor(-1);
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleMoveCursor(1);
+        return;
+      }
+      if (e.key === 'Home') {
+        e.preventDefault();
+        handleJumpCursorEdge('start');
+        return;
+      }
+      if (e.key === 'End') {
+        e.preventDefault();
+        handleJumpCursorEdge('end');
+        return;
+      }
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        handleBackspace();
+        return;
+      }
+      if (e.key === 'Delete') {
+        e.preventDefault();
+        handleDeleteForward();
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          const prevLine = Math.max(0, cursorRef.current.lineIndex - 1);
+          const toks = activePieceRef.current.lines[prevLine]?.tokens ?? [];
+          applyCursor(placeCursorAtGap(activePieceRef.current.lines, prevLine, toks.length));
+        } else {
+          handleNudgeSelectedPitch(1);
+        }
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          const nextLine = Math.min(
+            activePieceRef.current.lines.length - 1,
+            cursorRef.current.lineIndex + 1
+          );
+          const toks = activePieceRef.current.lines[nextLine]?.tokens ?? [];
+          applyCursor(placeCursorAtGap(activePieceRef.current.lines, nextLine, toks.length));
+        } else {
+          handleNudgeSelectedPitch(-1);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (pendingPitches.length > 0) {
+          e.preventDefault();
+          setPendingPitches([]);
+        } else if (refPopupOpen) {
+          e.preventDefault();
+          setRefPopupOpen(false);
+        }
+        return;
+      }
+
+      // Optional direct Meinrad QWERTY pitch & barline shortcuts
+      if (!qwertyPitchMode) return;
 
       if (e.key in QWERTY_PITCH_MAP) {
         e.preventDefault();
@@ -626,7 +913,25 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [qwertyPitchMode, section, handlePitchInput, insertTokenIntoActiveLine]);
+  }, [
+    applyCursor,
+    driveConfirm,
+    driveSaveModal.open,
+    exportOpen,
+    handleBackspace,
+    handleDeleteForward,
+    handleJumpCursorEdge,
+    handleMoveCursor,
+    handleNudgeSelectedPitch,
+    handlePitchInput,
+    handleRedo,
+    handleUndo,
+    insertTokenIntoActiveLine,
+    pendingPitches.length,
+    qwertyPitchMode,
+    refPopupOpen,
+    section,
+  ]);
 
   // Playback controls (Full chant, single-line audio error checking, & Psalm Tone audition)
   const handleTogglePlay = () => {
@@ -913,67 +1218,27 @@ export default function App() {
       ...curr,
       lines: [...curr.lines, newLine],
     }));
-    setActiveLineIndex(activePiece.lines.length);
-    setSelectedTokenId(null);
+    applyCursor({
+      lineIndex: activePiece.lines.length,
+      cursorIndex: 0,
+      selectedTokenId: null,
+    });
   };
 
   const handleDeleteLine = (lineIdx: number) => {
     if (activePiece.lines.length <= 1) return;
+    const remaining = activePiece.lines.filter((_, i) => i !== lineIdx);
     commitPieceUpdate((curr) => ({
       ...curr,
       lines: curr.lines.filter((_, i) => i !== lineIdx),
     }));
-    setActiveLineIndex(Math.max(0, lineIdx - 1));
-    setSelectedTokenId(null);
-  };
-
-  const handleUpdateSelectedToken = (patch: Partial<ChantToken>) => {
-    if (!selectedTokenId) return;
-    commitPieceUpdate((curr) => ({
-      ...curr,
-      lines: curr.lines.map((line, i) =>
-        i !== safeLineIdx
-          ? line
-          : {
-              ...line,
-              tokens: line.tokens.map((t) =>
-                t.id === selectedTokenId ? { ...t, ...patch } : t
-              ),
-            }
-      ),
-    }));
-  };
-
-  const handleNudgeSelectedPitch = (delta: number) => {
-    if (!selectedToken || selectedToken.pitches.length === 0) return;
-    const nudged = selectedToken.pitches.map((p) => clampPos(p + delta));
-    handleUpdateSelectedToken({ pitches: nudged });
-    const previewMidi = staffPosToMidi(nudged[0], activeLine.clef, Boolean(activeLine.bFlatKey));
-    chantAudio.playMidiNote(previewMidi, 0.25);
-  };
-
-  const handleDeleteSelectedToken = () => {
-    if (!selectedTokenId) return;
-    const idx = activeLine.tokens.findIndex((t) => t.id === selectedTokenId);
-    const nextSel =
-      activeLine.tokens[idx - 1]?.id ?? activeLine.tokens[idx + 1]?.id ?? null;
-
-    commitPieceUpdate((curr) => ({
-      ...curr,
-      lines: curr.lines.map((line, i) =>
-        i !== safeLineIdx
-          ? line
-          : { ...line, tokens: line.tokens.filter((t) => t.id !== selectedTokenId) }
-      ),
-    }));
-    setSelectedTokenId(nextSel);
-  };
-
-  const handleStepSelection = (delta: number) => {
-    if (activeLine.tokens.length === 0) return;
-    const currIdx = selectedTokenIndex >= 0 ? selectedTokenIndex : 0;
-    const nextIdx = Math.max(0, Math.min(activeLine.tokens.length - 1, currIdx + delta));
-    setSelectedTokenId(activeLine.tokens[nextIdx].id);
+    const nextLineIdx = Math.max(0, lineIdx - 1);
+    const toks = remaining[nextLineIdx]?.tokens ?? [];
+    applyCursor({
+      lineIndex: nextLineIdx,
+      cursorIndex: toks.length,
+      selectedTokenId: toks[toks.length - 1]?.id ?? null,
+    });
   };
 
   // Archive handlers
@@ -981,8 +1246,12 @@ export default function App() {
     const fresh = createBlankChant();
     setPieces((prev) => [fresh, ...prev]);
     setActivePieceId(fresh.id);
-    setActiveLineIndex(0);
-    setSelectedTokenId(fresh.lines[0].tokens[0]?.id ?? null);
+    const toks = fresh.lines[0].tokens;
+    applyCursor({
+      lineIndex: 0,
+      cursorIndex: toks.length,
+      selectedTokenId: toks[toks.length - 1]?.id ?? null,
+    });
     setUndoStack([]);
     setRedoStack([]);
     setSection('engraver');
@@ -994,8 +1263,13 @@ export default function App() {
     setIsPlaying(false);
     setPlayingTokenId(null);
     setActivePieceId(id);
-    setActiveLineIndex(0);
-    setSelectedTokenId(null);
+    const target = pieces.find((p) => p.id === id);
+    const toks = target?.lines[0]?.tokens ?? [];
+    applyCursor({
+      lineIndex: 0,
+      cursorIndex: toks.length,
+      selectedTokenId: toks[toks.length - 1]?.id ?? null,
+    });
     setUndoStack([]);
     setRedoStack([]);
     setSection('engraver');
@@ -1248,16 +1522,27 @@ export default function App() {
     [commitPieceUpdate, handleDriveError, safeLineIdx, selectedTokenId, showDriveNotice]
   );
 
-  const midiLabel =
-    midiStatus === 'connected'
-      ? `MIDI: ${midiDevices[0]?.name.slice(0, 18) || 'Ready'}`
-      : midiStatus === 'no-devices'
-      ? 'MIDI: No Device'
-      : midiStatus === 'unsupported'
-      ? 'MIDI Unsupported'
-      : midiStatus === 'denied'
-      ? 'MIDI Denied'
-      : 'Connect MIDI';
+  const usbMidiLabel =
+    usbMidiStatus === 'connected'
+      ? `USB MIDI: ${usbMidiDevices[0]?.name.slice(0, 16) || 'Ready'}`
+      : usbMidiStatus === 'connecting'
+      ? 'Connecting USB...'
+      : usbMidiStatus === 'no-devices'
+      ? 'USB MIDI: No Device'
+      : usbMidiStatus === 'unsupported'
+      ? 'USB MIDI N/A'
+      : usbMidiStatus === 'denied'
+      ? 'USB MIDI Blocked'
+      : 'USB MIDI';
+
+  const bleMidiLabel =
+    bleMidiStatus === 'connected'
+      ? `BT: ${bleMidiDevice?.name.slice(0, 14) || 'Connected'}`
+      : bleMidiStatus === 'connecting'
+      ? 'Pairing BT...'
+      : 'Bluetooth MIDI';
+
+  const anyMidiConnected = usbMidiStatus === 'connected' || bleMidiStatus === 'connected';
 
   return (
     <div className="min-h-screen bg-[#FBF9F5] text-[#1C1917]">
@@ -1416,24 +1701,78 @@ export default function App() {
                   </label>
                 </div>
 
-                {/* Web MIDI Input Connect */}
-                <div className="inline-flex items-center rounded-md border border-[#D6CEBE] bg-white">
+                {/* USB / OS Web MIDI + Direct Bluetooth LE MIDI Controls */}
+                <div className="inline-flex flex-wrap items-center rounded-md border border-[#D6CEBE] bg-white">
                   <button
                     type="button"
-                    onClick={() => void handleToggleMidi()}
-                    disabled={!isWebMidiSupported() && midiStatus === 'unsupported'}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                      midiStatus === 'connected'
+                    data-testid="usb-midi-btn"
+                    onClick={() => void handleToggleUsbMidi()}
+                    title="Connect wired USB MIDI or OS-paired MIDI keyboards via Web MIDI"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      usbMidiStatus === 'connected'
                         ? 'text-[#14532D]'
-                        : midiStatus === 'denied' || midiStatus === 'unsupported'
-                        ? 'text-[#78716C]'
+                        : usbMidiStatus === 'denied' || usbMidiStatus === 'unsupported'
+                        ? 'text-[#9B2226]'
                         : 'text-[#1C1917] hover:bg-[#F3EFE7]'
                     }`}
                   >
                     <Usb className="h-3.5 w-3.5" />
-                    <span>{midiLabel}</span>
+                    <span>{usbMidiLabel}</span>
                   </button>
-                  {midiStatus === 'connected' && (
+
+                  {(usbMidiStatus === 'no-devices' || usbMidiStatus === 'connected') && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRescanUsbMidi()}
+                      aria-label="Rescan USB MIDI ports"
+                      title="Rescan connected USB / OS MIDI devices"
+                      className="border-l border-[#E2DBD0] p-1.5 text-[#57534E] hover:bg-[#F3EFE7] hover:text-[#1C1917]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+
+                  {usbMidiStatus === 'connected' && usbMidiDevices.length > 1 && (
+                    <label className="flex items-center border-l border-[#E2DBD0] px-2 py-1 text-[11px] text-[#78716C]">
+                      <span className="sr-only">Select USB MIDI input device</span>
+                      <select
+                        aria-label="Select USB MIDI input device"
+                        value={selectedMidiDeviceId}
+                        onChange={(e) => handleSelectUsbMidiDevice(e.target.value)}
+                        className="max-w-[130px] bg-transparent text-xs text-[#1C1917] focus:outline-none"
+                      >
+                        <option value="all">All ({usbMidiDevices.length})</option>
+                        {usbMidiDevices.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="ble-midi-btn"
+                    onClick={() => void handleToggleBleMidi()}
+                    title={
+                      isBleMidiSupported()
+                        ? 'Pair directly with a Bluetooth LE MIDI keyboard (BLE-MIDI 1.0)'
+                        : 'Direct Bluetooth MIDI requires Web Bluetooth (Chrome on Android, macOS, Windows, ChromeOS)'
+                    }
+                    className={`inline-flex items-center gap-1.5 border-l border-[#E2DBD0] px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      bleMidiStatus === 'connected'
+                        ? 'text-[#14532D]'
+                        : bleMidiStatus === 'denied' || bleMidiStatus === 'unsupported'
+                        ? 'text-[#78716C]'
+                        : 'text-[#1C1917] hover:bg-[#F3EFE7]'
+                    }`}
+                  >
+                    <Bluetooth className="h-3.5 w-3.5" />
+                    <span>{bleMidiLabel}</span>
+                  </button>
+
+                  {anyMidiConnected && (
                     <label className="flex items-center border-l border-[#E2DBD0] px-2 py-1 text-[11px] text-[#78716C]">
                       <span className="sr-only">MIDI transposition</span>
                       <select
@@ -1451,6 +1790,15 @@ export default function App() {
                         <option value={12}>+12 st</option>
                       </select>
                     </label>
+                  )}
+
+                  {lastMidiPitch && (
+                    <span
+                      data-testid="midi-live-monitor"
+                      className="border-l border-[#E2DBD0] bg-[#14532D]/10 px-2 py-1 font-mono text-[11px] font-semibold text-[#14532D] tabular-nums"
+                    >
+                      {lastMidiPitch.pitchName} #{lastMidiPitch.midi}
+                    </span>
                   )}
                 </div>
 
@@ -1510,6 +1858,34 @@ export default function App() {
                 </div>
               </div>
             </div>
+
+            {midiErrorNotice && (
+              <div
+                role="alert"
+                data-testid="midi-error-banner"
+                className="no-print flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#9B2226]/30 bg-[#9B2226]/8 px-3.5 py-2 text-xs text-[#7D1B1E]"
+              >
+                <span>{midiErrorNotice}</span>
+                <div className="flex items-center gap-2">
+                  {usbMidiStatus === 'no-devices' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRescanUsbMidi()}
+                      className="rounded border border-[#9B2226]/40 bg-white px-2 py-0.5 font-medium text-[#9B2226] hover:bg-[#FBF9F5]"
+                    >
+                      Rescan USB
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMidiErrorNotice(null)}
+                    className="underline hover:text-[#1C1917]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Staff Selection Toolbar (targets the active line's clef, B-flat signature, and custos) */}
             <div
@@ -1732,7 +2108,8 @@ export default function App() {
               piece={activePiece}
               workflowMode={workflowMode}
               activeLineIndex={safeLineIdx}
-              selectedTokenId={selectedTokenId}
+              cursorIndex={safeCursorIdx}
+              selectedTokenId={safeCursor.selectedTokenId}
               playingTokenId={playingTokenId}
               isPlaying={isPlaying}
               showRhythmicGuides={showRhythmicGuides}
@@ -1741,20 +2118,27 @@ export default function App() {
               fontState={fontState}
               zoomScale={zoomScale}
               onSelectLine={(idx) => {
-                setActiveLineIndex(idx);
                 setPendingPitches([]);
+                const targetLine = activePiece.lines[idx];
+                const toks = targetLine?.tokens ?? [];
                 if (autoSyncLyrics) {
                   const target = findFirstAvailableSyllableTarget(activePiece.lines, idx);
                   if (target && target.lineIdx === idx) {
-                    setSelectedTokenId(target.tokenId);
+                    applyCursor(selectTokenAt(activePiece.lines, idx, target.tokenId));
+                    return;
                   }
                 }
+                applyCursor({
+                  lineIndex: idx,
+                  cursorIndex: toks.length,
+                  selectedTokenId: toks[toks.length - 1]?.id ?? null,
+                });
               }}
               onSelectToken={(lineIdx, tokId) => {
-                setActiveLineIndex(lineIdx);
-                setSelectedTokenId(tokId);
                 setPendingPitches([]);
+                applyCursor(selectTokenAt(activePiece.lines, lineIdx, tokId));
               }}
+              onPlaceCursor={handlePlaceCursor}
               onUpdateLineSettings={handleUpdateLineSettings}
               onAddLine={handleAddLine}
               onDeleteLine={handleDeleteLine}
@@ -1770,7 +2154,6 @@ export default function App() {
               onAutoSyncType={handleAutoSyncType}
               onAutoSyncStep={handleAutoSyncStep}
               onAppendRawToLine={(lineIdx, rawChars) => {
-                setActiveLineIndex(lineIdx);
                 const rawTok: ChantToken = {
                   id: createTokenId(),
                   kind: 'raw',
@@ -1779,13 +2162,18 @@ export default function App() {
                   syllable: '',
                   trailingSpace: 0,
                 };
+                const existingLen = activePiece.lines[lineIdx]?.tokens.length ?? 0;
                 commitPieceUpdate((curr) => ({
                   ...curr,
                   lines: curr.lines.map((l, i) =>
                     i === lineIdx ? { ...l, tokens: [...l.tokens, rawTok] } : l
                   ),
                 }));
-                setSelectedTokenId(rawTok.id);
+                applyCursor({
+                  lineIndex: lineIdx,
+                  cursorIndex: existingLen + 1,
+                  selectedTokenId: rawTok.id,
+                });
               }}
               isAuditioningTone={isAuditioningTone}
               onUpdatePsalmTone={handleUpdatePsalmTone}
@@ -1801,6 +2189,7 @@ export default function App() {
               modifiers={modifiers}
               pendingPitches={pendingPitches}
               lastMidiPitch={lastMidiPitch}
+              cursorIndex={safeCursorIdx}
               selectedToken={selectedToken}
               selectedTokenIndex={selectedTokenIndex}
               totalTokensInLine={activeLine.tokens.length}
@@ -1867,8 +2256,9 @@ export default function App() {
               }}
               onUpdateSelectedToken={handleUpdateSelectedToken}
               onNudgeSelectedPitch={handleNudgeSelectedPitch}
-              onDeleteSelectedToken={handleDeleteSelectedToken}
-              onStepSelection={handleStepSelection}
+              onBackspace={handleBackspace}
+              onDeleteForward={handleDeleteForward}
+              onMoveCursor={handleMoveCursor}
             />
           </div>
         )}
@@ -1930,6 +2320,8 @@ export default function App() {
           </button>
         </div>
       )}
+
+      <OfflineIndicator />
 
       <footer className="no-print mt-12 border-t border-[#E2DBD0] bg-[#FBF9F5] py-5">
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4 px-4 text-xs text-[#78716C] sm:px-8">

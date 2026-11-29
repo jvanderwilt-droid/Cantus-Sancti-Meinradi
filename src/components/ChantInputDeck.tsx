@@ -19,6 +19,7 @@ import type {
   StaffPos,
 } from '../types/chant';
 import {
+  buildDefaultShapePitches,
   clampPos,
   encodeTokenToMeinrad,
   formatCodepoints,
@@ -40,6 +41,7 @@ interface ChantInputDeckProps {
   modifiers: EntryModifiers;
   pendingPitches: StaffPos[];
   lastMidiPitch: { pos: StaffPos; pitchName: string; midi: number } | null;
+  cursorIndex: number;
   selectedToken: ChantToken | null;
   selectedTokenIndex: number;
   totalTokensInLine: number;
@@ -52,9 +54,10 @@ interface ChantInputDeckProps {
   onInsertSpacer: (spacer: SpacerSize) => void;
   onInsertLiturgical: (sign: LiturgicalSignType) => void;
   onUpdateSelectedToken: (patch: Partial<ChantToken>) => void;
-  onNudgeSelectedPitch: (delta: number) => void;
-  onDeleteSelectedToken: () => void;
-  onStepSelection: (delta: number) => void;
+  onNudgeSelectedPitch: (delta: number, noteIndex?: number) => void;
+  onBackspace: () => void;
+  onDeleteForward: () => void;
+  onMoveCursor: (direction: -1 | 1) => void;
 }
 
 const NEUME_BUTTONS: Array<{
@@ -72,13 +75,34 @@ const NEUME_BUTTONS: Array<{
   { kind: 'scandicus', label: 'Scandicus', notes: 3, preview: 'vfGYv' },
   { kind: 'virga', label: 'Virga', notes: 1, preview: 'v6v' },
   { kind: 'rhombus', label: 'Rhombus', notes: 1, preview: 'v%v' },
-  { kind: 'quilisma', label: 'Quilisma', notes: 2, preview: 'v\uEA95bhv' },
+  { kind: 'quilisma', label: 'Quilisma', notes: 2, preview: 'v\uEA95vhv' },
   { kind: 'oriscus', label: 'Oriscus', notes: 1, preview: 'v\uEB85v' },
   { kind: 'apostropha', label: 'Apostropha', notes: 1, preview: 'v\uEB95v' },
   { kind: 'bistropha', label: 'Bistropha', notes: 1, preview: 'v\uEB96b\uEB96v' },
   { kind: 'epiphonus', label: 'Epiphonus', notes: 2, preview: 'v\uEB54\uEB45v' },
   { kind: 'cephalicus', label: 'Cephalicus', notes: 2, preview: 'v\uEB65\uEB72vv' },
   { kind: 'reciting', label: 'Tenor', notes: 1, preview: 'v\uEAB6v' },
+];
+
+const EDITABLE_NEUME_TYPES: NeumeKind[] = [
+  'punctum',
+  'podatus',
+  'clivis',
+  'torculus',
+  'porrectus',
+  'climacus',
+  'scandicus',
+  'virga',
+  'rhombus',
+  'quilisma',
+  'oriscus',
+  'apostropha',
+  'bistropha',
+  'tristropha',
+  'bivirga',
+  'epiphonus',
+  'cephalicus',
+  'reciting',
 ];
 
 const DIVISIONS: Array<{ type: DivisionType; label: string; sample: string }> = [
@@ -118,6 +142,7 @@ export function ChantInputDeck({
   modifiers,
   pendingPitches,
   lastMidiPitch,
+  cursorIndex,
   selectedToken,
   selectedTokenIndex,
   totalTokensInLine,
@@ -131,8 +156,9 @@ export function ChantInputDeck({
   onInsertLiturgical,
   onUpdateSelectedToken,
   onNudgeSelectedPitch,
-  onDeleteSelectedToken,
-  onStepSelection,
+  onBackspace,
+  onDeleteForward,
+  onMoveCursor,
 }: ChantInputDeckProps) {
   const syllableRef = useRef<HTMLInputElement | null>(null);
   const needed = entryStyle === 'multi' ? requiredNotesForNeume(activeNeume) : 1;
@@ -301,7 +327,7 @@ export function ChantInputDeck({
               {entryStyle === 'smart-midi'
                 ? 'Play connected notes (<360ms) to auto-form Podatus, Clivis, Torculus, or Porrectus; pause (>1.1s) for breath marks'
                 : entryStyle === 'multi' && needed > 1
-                ? `Click or play ${needed} notes for ${getNeumeDisplayName(activeNeume)}`
+                ? `Note ${pendingPitches.length + 1} of ${needed} for ${getNeumeDisplayName(activeNeume)} (exact intervals)`
                 : `Click a staff step or play MIDI to insert ${getNeumeDisplayName(activeNeume)}`}
             </span>
 
@@ -309,7 +335,7 @@ export function ChantInputDeck({
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9B2226]">
                 <span aria-hidden="true">·</span>
                 <span>
-                  Buffered:{' '}
+                  Buffered ({pendingPitches.length}/{needed}):{' '}
                   {pendingPitches
                     .map((p) => getStaffPitchLabel(p, activeLine.clef, activeLine.bFlatKey).pitchName)
                     .join(' → ')}
@@ -453,43 +479,88 @@ export function ChantInputDeck({
         </div>
       </div>
 
-      {/* Row 3: Selected Token & Lyric Underlay Inspector */}
-      <div className="border-t border-[#E2DBD0] pt-4">
-        {selectedToken ? (
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
-              {/* Prev/Next Token Navigation */}
-              <div className="inline-flex items-center rounded-md border border-[#D6CEBE] bg-white">
-                <button
-                  type="button"
-                  onClick={() => onStepSelection(-1)}
-                  disabled={selectedTokenIndex <= 0}
-                  aria-label="Previous token"
-                  className="p-1.5 text-[#57534E] hover:text-[#1C1917] disabled:opacity-35"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                <span className="px-2 font-mono text-xs tabular-nums text-[#57534E]">
-                  {selectedTokenIndex + 1}/{totalTokensInLine}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onStepSelection(1)}
-                  disabled={selectedTokenIndex >= totalTokensInLine - 1}
-                  aria-label="Next token"
-                  className="p-1.5 text-[#57534E] hover:text-[#1C1917] disabled:opacity-35"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
+      {/* Row 3: Cursor Navigation, Backspace/Delete & Selected Token Inspector */}
+      <div className="space-y-3 border-t border-[#E2DBD0] pt-4">
+        {/* Persistent Cursor & Editing Controls (always available even at start of line or empty line) */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Cursor movement controls"
+              className="inline-flex items-center rounded-md border border-[#D6CEBE] bg-white"
+            >
+              <button
+                type="button"
+                data-testid="cursor-left-btn"
+                onClick={() => onMoveCursor(-1)}
+                aria-label="Move cursor left (ArrowLeft)"
+                title="Move cursor left (←)"
+                className="p-1.5 text-[#57534E] hover:bg-[#F3EFE7] hover:text-[#1C1917]"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span
+                data-testid="cursor-position-readout"
+                className="px-2 font-mono text-xs tabular-nums text-[#57534E]"
+                title="Caret position in active staff line"
+              >
+                Caret {cursorIndex}/{totalTokensInLine}
+              </span>
+              <button
+                type="button"
+                data-testid="cursor-right-btn"
+                onClick={() => onMoveCursor(1)}
+                aria-label="Move cursor right (ArrowRight)"
+                title="Move cursor right (→)"
+                className="p-1.5 text-[#57534E] hover:bg-[#F3EFE7] hover:text-[#1C1917]"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
 
+            <button
+              type="button"
+              data-testid="cursor-backspace-btn"
+              onClick={onBackspace}
+              disabled={cursorIndex === 0 && pendingPitches.length === 0}
+              aria-label="Backspace (erase neume before cursor)"
+              title="Erase neume before cursor (Backspace)"
+              className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1C1917] transition-colors hover:border-[#9B2226] hover:text-[#9B2226] disabled:opacity-40"
+            >
+              <Delete className="h-3.5 w-3.5" />
+              <span>Backspace</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="cursor-delete-btn"
+              onClick={onDeleteForward}
+              disabled={totalTokensInLine === 0}
+              aria-label="Delete (erase neume at or after cursor)"
+              title="Erase neume after cursor or selected (Delete)"
+              className="inline-flex items-center gap-1 rounded border border-[#E2DBD0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#9B2226] transition-colors hover:border-[#9B2226] hover:bg-[#9B2226]/5 disabled:opacity-40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete</span>
+            </button>
+          </div>
+
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#78716C]">
+            <Keyboard className="h-3.5 w-3.5 shrink-0" />
+            <span>← → Move · Backspace / Del Erase · ↑ ↓ Pitch · Ctrl+Z Undo</span>
+          </span>
+        </div>
+
+        {selectedToken ? (
+          <div className="flex flex-col gap-3 rounded-md border border-[#E2DBD0] bg-[#FBF9F5] p-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-3">
               {/* Syllable Underlay Input */}
               <div className="flex items-center gap-2">
                 <label
                   htmlFor="token-syllable-input"
                   className="text-xs font-semibold text-[#1C1917] whitespace-nowrap"
                 >
-                  Syllable
+                  Syllable #{selectedTokenIndex + 1}
                 </label>
                 <input
                   ref={syllableRef}
@@ -500,24 +571,84 @@ export function ChantInputDeck({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      onStepSelection(1);
+                      onMoveCursor(1);
                     }
                   }}
                   placeholder="e.g. le- or vi"
-                  className="w-36 rounded-md border border-[#D6CEBE] bg-white px-2.5 py-1.5 font-serif text-base text-[#1C1917] focus:border-[#9B2226] focus:outline-none"
+                  className="w-32 rounded-md border border-[#D6CEBE] bg-white px-2.5 py-1.5 font-serif text-base text-[#1C1917] focus:border-[#9B2226] focus:outline-none"
                 />
               </div>
 
-              {/* Token Summary Metadata */}
-              <div className="flex items-center gap-2 text-xs text-[#57534E]">
-                <span className="font-medium text-[#1C1917]">
+              {/* Change Neume Type in-place (for melodic tokens) */}
+              {selectedToken.pitches.length > 0 && EDITABLE_NEUME_TYPES.includes(selectedToken.kind) ? (
+                <label className="flex items-center gap-1.5 text-xs text-[#57534E]">
+                  <span className="font-medium">Type</span>
+                  <select
+                    aria-label="Change selected neume type"
+                    value={selectedToken.kind}
+                    onChange={(e) => {
+                      const nextKind = e.target.value as NeumeKind;
+                      const anchor = selectedToken.pitches[0] ?? (5 as StaffPos);
+                      const req = requiredNotesForNeume(nextKind);
+                      const nextPitches =
+                        selectedToken.pitches.length === req
+                          ? selectedToken.pitches
+                          : buildDefaultShapePitches(nextKind, anchor);
+                      onUpdateSelectedToken({ kind: nextKind, pitches: nextPitches });
+                    }}
+                    className="rounded border border-[#D6CEBE] bg-white px-2 py-1 text-xs font-medium text-[#1C1917] focus:border-[#9B2226] focus:outline-none"
+                  >
+                    {EDITABLE_NEUME_TYPES.map((k) => (
+                      <option key={k} value={k}>
+                        {getNeumeDisplayName(k)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <span className="text-xs font-medium text-[#1C1917]">
                   {getNeumeDisplayName(selectedToken.kind)}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono text-[11px] text-[#78716C]">
-                  {formatCodepoints(encodeTokenToMeinrad(selectedToken)).slice(0, 28)}
-                </span>
-              </div>
+              )}
+
+              {/* Per-note pitch steppers for compound neumes */}
+              {selectedToken.pitches.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {selectedToken.pitches.map((p, idx) => {
+                    const info = getStaffPitchLabel(p, activeLine.clef, activeLine.bFlatKey);
+                    return (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center rounded border border-[#D6CEBE] bg-white text-[11px]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onNudgeSelectedPitch(-1, idx)}
+                          aria-label={`Lower note ${idx + 1} pitch`}
+                          className="px-1.5 py-0.5 text-[#57534E] hover:bg-[#F3EFE7] hover:text-[#1C1917]"
+                        >
+                          −
+                        </button>
+                        <span className="px-1 font-mono font-semibold text-[#1C1917] tabular-nums">
+                          {info.pitchName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onNudgeSelectedPitch(1, idx)}
+                          aria-label={`Raise note ${idx + 1} pitch`}
+                          className="px-1.5 py-0.5 text-[#57534E] hover:bg-[#F3EFE7] hover:text-[#1C1917]"
+                        >
+                          +
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
+              <span className="font-mono text-[11px] text-[#78716C]">
+                {formatCodepoints(encodeTokenToMeinrad(selectedToken)).slice(0, 26)}
+              </span>
             </div>
 
             {/* Selected Token Adjustments */}
@@ -528,26 +659,26 @@ export function ChantInputDeck({
                     type="button"
                     onClick={() => onNudgeSelectedPitch(1)}
                     aria-label="Raise selected neume pitch"
-                    className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-white px-2 py-1.5 text-xs font-medium text-[#1C1917] hover:border-[#9B2226]"
+                    className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-white px-2 py-1 text-xs font-medium text-[#1C1917] hover:border-[#9B2226]"
                   >
                     <ArrowUp className="h-3.5 w-3.5" />
-                    <span>Pitch</span>
+                    <span>All</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onNudgeSelectedPitch(-1)}
                     aria-label="Lower selected neume pitch"
-                    className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-white px-2 py-1.5 text-xs font-medium text-[#1C1917] hover:border-[#9B2226]"
+                    className="inline-flex items-center gap-1 rounded border border-[#D6CEBE] bg-white px-2 py-1 text-xs font-medium text-[#1C1917] hover:border-[#9B2226]"
                   >
                     <ArrowDown className="h-3.5 w-3.5" />
-                    <span>Pitch</span>
+                    <span>All</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => onUpdateSelectedToken({ mora: !selectedToken.mora })}
                     aria-pressed={Boolean(selectedToken.mora)}
-                    className={`rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded border px-2 py-1 text-xs font-medium transition-colors ${
                       selectedToken.mora
                         ? 'border-[#9B2226] bg-[#9B2226] text-white'
                         : 'border-[#D6CEBE] bg-white text-[#1C1917] hover:border-[#9B2226]'
@@ -559,7 +690,7 @@ export function ChantInputDeck({
                     type="button"
                     onClick={() => onUpdateSelectedToken({ episema: !selectedToken.episema })}
                     aria-pressed={Boolean(selectedToken.episema)}
-                    className={`rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded border px-2 py-1 text-xs font-medium transition-colors ${
                       selectedToken.episema
                         ? 'border-[#9B2226] bg-[#9B2226] text-white'
                         : 'border-[#D6CEBE] bg-white text-[#1C1917] hover:border-[#9B2226]'
@@ -571,7 +702,7 @@ export function ChantInputDeck({
                     type="button"
                     onClick={() => onUpdateSelectedToken({ ictus: !selectedToken.ictus })}
                     aria-pressed={Boolean(selectedToken.ictus)}
-                    className={`rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded border px-2 py-1 text-xs font-medium transition-colors ${
                       selectedToken.ictus
                         ? 'border-[#9B2226] bg-[#9B2226] text-white'
                         : 'border-[#D6CEBE] bg-white text-[#1C1917] hover:border-[#9B2226]'
@@ -603,31 +734,13 @@ export function ChantInputDeck({
                   <option value="3">3</option>
                 </select>
               </label>
-
-              <button
-                type="button"
-                onClick={onDeleteSelectedToken}
-                aria-label="Delete selected token"
-                className="inline-flex items-center gap-1 rounded border border-[#E2DBD0] bg-white px-2.5 py-1.5 text-xs font-medium text-[#9B2226] transition-colors hover:border-[#9B2226] hover:bg-[#9B2226]/5"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>Delete</span>
-              </button>
             </div>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#78716C]">
-            <span className="inline-flex items-center gap-1.5">
-              <Keyboard className="h-3.5 w-3.5" />
-              <span>
-                Click any neume on the folio above to edit its syllable underlay, rhythmic dots,
-                episema, or spacing.
-              </span>
-            </span>
-            <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-              <Delete className="h-3.5 w-3.5" />
-              <span>Tip: Press Enter inside Syllable to jump to the next neume</span>
-            </span>
+          <div className="text-xs text-[#78716C]">
+            {cursorIndex === 0 && totalTokensInLine > 0
+              ? 'Caret is at the start of the line — enter a pitch to prepend before the first neume, or press → to select a neume.'
+              : 'Click any neume on the folio or use ← / → to inspect its pitches, syllable underlay, rhythmic marks, or erase typos.'}
           </div>
         )}
       </div>
